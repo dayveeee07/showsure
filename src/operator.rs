@@ -90,7 +90,7 @@ impl Operator {
         if !self.dirty_presentation {
             return true;
         }
-        let Some(presentation) = &self.presentation else {
+        let Some(presentation) = &mut self.presentation else {
             return true;
         };
         let Some(store) = &self.store else {
@@ -176,7 +176,7 @@ impl Operator {
     fn add_item(&mut self, item: Item) {
         if let Some(presentation) = &mut self.presentation {
             let index = presentation.items.len();
-            presentation.items.push(item);
+            presentation.items.push(item.new_occurrence());
             self.select(index, 0);
             self.dirty_presentation = true;
             self.save_presentation();
@@ -187,7 +187,7 @@ impl Operator {
         if let Some(presentation) = &mut self.presentation
             && let Some(previous) = presentation.items.get_mut(index)
         {
-            *previous = item;
+            previous.replace_song(item);
             self.select(index, 0);
             self.dirty_presentation = true;
             self.save_presentation();

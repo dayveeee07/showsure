@@ -2,7 +2,7 @@ use crate::core::{Content, Cue, Item};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-const TRANSLATION: &str = "WEBP";
+pub(crate) const TRANSLATION: &str = "WEBP";
 const VERSES: &str = include_str!("../assets/scripture/engwebp_vpl.txt");
 
 struct Book {
@@ -157,13 +157,13 @@ pub fn lookup(input: &str) -> Result<Item, String> {
             .filter(|(_, text)| !text.is_empty())
         {
             let label = format!("{} {chapter}:{verse}", book.name);
-            cues.push(Cue {
-                content: Content::Text {
+            cues.push(Cue::new(
+                label.clone(),
+                Content::Text {
                     text: (*text).into(),
                     reference: Some(format!("{label} · {TRANSLATION}")),
                 },
-                label,
-            });
+            ));
             if cues.len() > 200 {
                 return Err("Look up 200 verses or fewer at a time.".into());
             }
@@ -175,13 +175,7 @@ pub fn lookup(input: &str) -> Result<Item, String> {
             span.label(book)
         ));
     }
-    Ok(Item {
-        title: span.label(book),
-        cues,
-        original: None,
-        credits: Vec::new(),
-        chords: Vec::new(),
-    })
+    Ok(Item::with_cues(span.label(book), cues))
 }
 
 struct Span {

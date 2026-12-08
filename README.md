@@ -12,7 +12,7 @@ To add the editable sample service to Open Recent, run this from the project fol
 .\target\release\showsure.exe --sample
 ```
 
-The sample contains a welcome image, countdown, original song, offline Scripture, an eight-second MP4 with a test tone, and speaker and announcement overlays. `--data-dir <folder>` gives a rehearsal its own saved presentations and room setup.
+The sample contains a welcome image, countdown, original song, offline Scripture, an eight-second MP4 with a test tone, and speaker and announcement overlays. `--data-dir <folder>` gives a rehearsal its own saved presentations and room setup. The v0.2 foundation saves to `v2/state.json` under the data folder and keeps any v0.1 files in place. With no v2 state, ShowSure opens with an empty presentation list and the built-in room defaults.
 
 ## Set up the room
 

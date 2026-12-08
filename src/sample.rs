@@ -52,6 +52,6 @@ pub fn install(data_root: Option<&Path>) -> Result<(), Box<dyn std::error::Error
             },
         ),
     ];
-    store.save(&service)?;
+    store.save(&mut service)?;
     Ok(())
 }

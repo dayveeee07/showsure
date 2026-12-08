@@ -1,12 +1,17 @@
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+mod adapter;
+mod model;
+mod seeds;
+mod storage;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+use model::{LibraryItemId, OccurrenceId, SlideId};
+pub use storage::Store;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Presentation {
     pub id: String,
     pub title: String,
@@ -26,36 +31,74 @@ impl Presentation {
         Self {
             id: unique_id(),
             title: title.into(),
-            items: self.items.clone(),
+            items: self
+                .items
+                .iter()
+                .cloned()
+                .map(Item::new_occurrence)
+                .collect(),
         }
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Item {
+    library_id: LibraryItemId,
+    occurrence_id: OccurrenceId,
+    detached: bool,
     pub title: String,
     pub cues: Vec<Cue>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credits: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chords: Vec<String>,
 }
 
 impl Item {
     pub fn single(title: impl Into<String>, content: Content) -> Self {
         let title = title.into();
+        let cue = Cue::new(title.clone(), content);
+        Self::with_cues(title, vec![cue])
+    }
+
+    pub fn with_cues(title: impl Into<String>, cues: Vec<Cue>) -> Self {
         Self {
-            cues: vec![Cue {
-                label: title.clone(),
-                content,
-            }],
-            title,
+            library_id: LibraryItemId::new(unique_id()),
+            occurrence_id: OccurrenceId::new(unique_id()),
+            detached: false,
+            title: title.into(),
+            cues,
             original: None,
             credits: Vec::new(),
             chords: Vec::new(),
         }
+    }
+
+    pub fn new_occurrence(mut self) -> Self {
+        self.occurrence_id = OccurrenceId::new(unique_id());
+        self
+    }
+
+    pub fn replace_song(&mut self, mut edited: Self) {
+        // The paste editor reparses the text. Reuse IDs by section occurrence when possible.
+        let mut previous = HashMap::<_, VecDeque<_>>::new();
+        for cue in &self.cues {
+            previous
+                .entry(cue.label.as_str())
+                .or_default()
+                .push_back(cue.id.clone());
+        }
+        for cue in &mut edited.cues {
+            if let Some(id) = previous
+                .get_mut(cue.label.as_str())
+                .and_then(VecDeque::pop_front)
+            {
+                cue.id = id;
+            }
+        }
+        edited.library_id = self.library_id.clone();
+        edited.occurrence_id = self.occurrence_id.clone();
+        edited.detached = self.detached;
+        *self = edited;
     }
 
     pub fn song(title: impl Into<String>, original: impl Into<String>) -> Self {
@@ -71,23 +114,32 @@ impl Item {
             chords,
             ..
         } = lyrics;
-        Self {
-            title: title.into(),
-            original: Some(original),
-            cues,
-            credits,
-            chords,
-        }
+        let mut item = Self::with_cues(title, cues);
+        item.original = Some(original);
+        item.credits = credits;
+        item.chords = chords;
+        item
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cue {
+    id: SlideId,
     pub label: String,
     pub content: Content,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+impl Cue {
+    pub fn new(label: impl Into<String>, content: Content) -> Self {
+        Self {
+            id: SlideId::new(unique_id()),
+            label: label.into(),
+            content,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Content {
     Text {
         text: String,
@@ -109,14 +161,13 @@ pub enum Content {
     },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Layout {
     Fullscreen,
     LowerThird,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Room {
     pub name: String,
     pub projector_monitor: Option<String>,
@@ -331,109 +382,6 @@ impl Session {
     }
 }
 
-pub struct Store {
-    root: PathBuf,
-}
-
-impl Store {
-    pub fn local() -> io::Result<Self> {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .filter(|path| !path.is_empty())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is unavailable")
-            })?;
-        Ok(Self::new(PathBuf::from(base).join("ShowSure")))
-    }
-
-    pub fn new(root: PathBuf) -> Self {
-        Self { root }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    fn presentations(&self) -> PathBuf {
-        self.root.join("presentations")
-    }
-
-    fn presentation_path(&self, id: &str) -> io::Result<PathBuf> {
-        if id.is_empty()
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid presentation ID",
-            ));
-        }
-        Ok(self.presentations().join(format!("{id}.json")))
-    }
-
-    pub fn save(&self, presentation: &Presentation) -> io::Result<()> {
-        save_json(&self.presentation_path(&presentation.id)?, presentation)
-    }
-
-    pub fn open(&self, id: &str) -> io::Result<Presentation> {
-        let presentation: Presentation = load_json(&self.presentation_path(id)?)?;
-        if presentation.id != id {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Presentation ID does not match its file",
-            ));
-        }
-        Ok(presentation)
-    }
-
-    pub fn recent(&self) -> io::Result<Vec<Presentation>> {
-        let entries = match fs::read_dir(self.presentations()) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        let mut modified_by_id = HashMap::new();
-        for entry in entries {
-            let entry = entry?;
-            let Some(name) = entry.file_name().into_string().ok() else {
-                continue;
-            };
-            let Some(id) = name
-                .strip_suffix(".json")
-                .or_else(|| name.strip_suffix(".json.bak"))
-            else {
-                continue;
-            };
-            let modified = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .unwrap_or(UNIX_EPOCH);
-            modified_by_id
-                .entry(id.to_owned())
-                .and_modify(|previous: &mut SystemTime| *previous = (*previous).max(modified))
-                .or_insert(modified);
-        }
-        let mut modified_by_id: Vec<_> = modified_by_id.into_iter().collect();
-        modified_by_id
-            .sort_unstable_by(|(id_a, a), (id_b, b)| b.cmp(a).then_with(|| id_b.cmp(id_a)));
-        Ok(modified_by_id
-            .into_iter()
-            .filter_map(|(id, _)| self.open(&id).ok())
-            .collect())
-    }
-
-    pub fn load_room(&self) -> io::Result<Room> {
-        match load_json(&self.root.join("room.json")) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Room::default()),
-            result => result,
-        }
-    }
-
-    pub fn save_room(&self, room: &Room) -> io::Result<()> {
-        save_json(&self.root.join("room.json"), room)
-    }
-}
-
 fn unique_id() -> String {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let elapsed = SystemTime::now()
@@ -445,47 +393,6 @@ fn unique_id() -> String {
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed),
     )
-}
-
-fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let read = |file: &Path| -> io::Result<T> {
-        let bytes = fs::read(file)?;
-        serde_json::from_slice(&bytes).map_err(io::Error::other)
-    };
-    match read(path) {
-        Ok(value) => Ok(value),
-        Err(error) => read(&path.with_extension("json.bak")).map_err(|_| error),
-    }
-}
-
-fn save_json<T: Serialize + serde::de::DeserializeOwned>(path: &Path, value: &T) -> io::Result<()> {
-    let directory = path.parent().expect("store files have a parent directory");
-    fs::create_dir_all(directory)?;
-    let data = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    match fs::read(path) {
-        Ok(old) if serde_json::from_slice::<T>(&old).is_ok() => {
-            write_atomic(&path.with_extension("json.bak"), &old)?;
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    write_atomic(path, &data)
-}
-
-fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
-    let temporary = path.with_extension(format!("{}.tmp", unique_id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    let written = file.write_all(data).and_then(|()| file.sync_all());
-    drop(file);
-    let result = written.and_then(|()| fs::rename(&temporary, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
 }
 
 #[derive(Default)]
@@ -544,17 +451,17 @@ impl<'a> Lyrics<'a> {
                 label.clone()
             };
             for (index, page) in pages.clone().enumerate() {
-                self.cues.push(Cue {
-                    label: if pages.len() > 1 {
+                self.cues.push(Cue::new(
+                    if pages.len() > 1 {
                         format!("{occurrence} · {}/{}", index + 1, pages.len())
                     } else {
                         occurrence.clone()
                     },
-                    content: Content::Text {
+                    Content::Text {
                         text: page.join("\n"),
                         reference: None,
                     },
-                });
+                ));
             }
         }
     }
@@ -678,6 +585,7 @@ fn chord_token(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn text(label: &str) -> Content {
         Content::Text {
@@ -773,10 +681,7 @@ mod tests {
         session.select(&service, 0, 0);
         session.publish();
 
-        session.quick_preview(Cue {
-            label: "Quick Scripture".into(),
-            content: text("John 3:16"),
-        });
+        session.quick_preview(Cue::new("Quick Scripture", text("John 3:16")));
         session.publish();
         assert_eq!(session.live.as_ref().unwrap().label, "Quick Scripture");
         assert_eq!(session.live_item_title(), None);
@@ -787,13 +692,13 @@ mod tests {
         assert_eq!(session.live_item_title(), Some("Prayer"));
 
         let revision = session.revision;
-        session.quick_preview(Cue {
-            label: "Speaker".into(),
-            content: Content::Overlay {
+        session.quick_preview(Cue::new(
+            "Speaker",
+            Content::Overlay {
                 text: "Jo".into(),
                 subtitle: "Speaker".into(),
             },
-        });
+        ));
         session.publish();
         assert_eq!(session.live_overlay.as_ref().unwrap().label, "Speaker");
         assert_eq!(session.live.as_ref().unwrap().label, "Prayer");
@@ -812,13 +717,18 @@ mod tests {
         service
             .items
             .push(Item::song("Grace", "[Verse 1]\nAmazing grace"));
-        store.save(&service).unwrap();
+        store.save(&mut service).unwrap();
         let mut duplicate = service.duplicate("Next Sunday");
         assert_ne!(duplicate.id, service.id);
-        assert_eq!(duplicate.items, service.items);
-        store.save(&duplicate).unwrap();
+        assert_ne!(
+            duplicate.items[0].occurrence_id,
+            service.items[0].occurrence_id
+        );
+        assert_eq!(duplicate.items[0].library_id, service.items[0].library_id);
+        assert_eq!(duplicate.items[0].cues, service.items[0].cues);
+        store.save(&mut duplicate).unwrap();
         duplicate.title = "Saturday rehearsal".into();
-        store.save(&duplicate).unwrap();
+        store.save(&mut duplicate).unwrap();
         let room = Room {
             name: "Sanctuary".into(),
             projector_monitor: Some("Display 2".into()),
@@ -831,9 +741,12 @@ mod tests {
         assert_eq!(reopened.open(&duplicate.id).unwrap(), duplicate);
         assert_eq!(reopened.recent().unwrap().len(), 2);
         assert_eq!(reopened.load_room().unwrap(), room);
-        let damaged = reopened.presentation_path(&duplicate.id).unwrap();
-        fs::write(damaged, b"{invalid json").unwrap();
-        assert_eq!(reopened.open(&duplicate.id).unwrap().title, "Next Sunday");
+        fs::write(reopened.root().join("state.json"), b"{invalid json").unwrap();
+        assert_eq!(
+            reopened.open(&duplicate.id).unwrap().title,
+            "Saturday rehearsal"
+        );
+        assert_eq!(reopened.load_room().unwrap(), Room::default());
         assert!(reopened.open("../room").is_err());
         assert!(Session::default().live.is_none());
         fs::remove_dir_all(root).unwrap();

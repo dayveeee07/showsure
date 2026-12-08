@@ -347,13 +347,13 @@ mod tests {
         assert!(get(&server, "/", "").contains("/obs.css"));
         assert!(get(&server, "/obs.css", "").contains("background: transparent"));
         assert!(get(&server, "/state", "").contains("\"cue\":null"));
-        let live = Cue {
-            label: "Verse 1".to_owned(),
-            content: Content::Text {
+        let live = Cue::new(
+            "Verse 1",
+            Content::Text {
                 text: "A live song".to_owned(),
                 reference: None,
             },
-        };
+        );
         server.publish(Snapshot::from_live(
             Some(&live),
             None,
@@ -387,10 +387,7 @@ mod tests {
         let server = ObsServer::start(0).unwrap();
         let path = std::env::temp_dir().join(format!("showsure-test-{}.mp4", server.port));
         std::fs::write(&path, "0123456789").unwrap();
-        let live = Cue {
-            label: "Video".into(),
-            content: Content::Video { path: path.clone() },
-        };
+        let live = Cue::new("Video", Content::Video { path: path.clone() });
         server.publish(Snapshot::from_live(
             Some(&live),
             None,

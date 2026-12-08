@@ -2,10 +2,11 @@
 
 ## Current handoff
 
-- **R2** specifies the v0.2 Windows beta. The release target is **Friday, December 11, 2026**. R2 changes documentation only and ends at the review boundary. The [product specification](docs/PRODUCT.md#friday-beta-scope) owns P0, validated P1 and deferred scope.
+- **R2** was approved and specifies the v0.2 Windows beta. The release target is **Friday, December 11, 2026**. The [product specification](docs/PRODUCT.md#friday-beta-scope) owns P0, validated P1 and deferred scope.
 - **Working baseline** is `32f04e9a7f5b3f302eca195f626fd8e287404511` on `main` in `dayveeee07/showsure`. The local tree was clean and the local and remote `main` tips matched the audit when R2 started. The revision branch is `revision/v0.2-foundation`.
 - **Baseline checks** passed for the Windows release build, all nine existing tests, workspace formatting, Clippy with warnings denied and OBS JavaScript syntax. The [verification record](#baseline-verification) gives the commands. The [December 8 v0.1 evidence](#historical-v01-acceptance) carries forward the earlier desktop rehearsal.
-- **First R3 task** is the fixture-driven, read-only legacy import slice described under [R3 starting task](#r3-starting-task). It is pending review of these contracts. Follow it early with the [isolated offscreen experiment](docs/OUTPUT_ARCHITECTURE.md#early-ndi-feasibility).
+- **R3 foundation** uses [fresh v0.2 JSON storage](docs/ARCHITECTURE.md#v02-json-storage). Version 0.1 was never deployed to production, so the planned legacy migration was dropped. Existing v0.1 files stay in place. The app now runs the existing operator flow against versioned v2 records.
+- **Next** is R4's native workspace and existing-destination setup. Run the [isolated offscreen experiment](docs/OUTPUT_ARCHITECTURE.md#early-ndi-feasibility) early enough to inform R6 and R7 while starting R4.
 
 ## Specification ownership
 
@@ -14,13 +15,13 @@
 | [AGENTS.md](AGENTS.md) | Working rules, live safety references and verification responsibilities |
 | [PRODUCT.md](docs/PRODUCT.md) | Product intent, operator workflows, Friday priorities and deferrals |
 | [BENCHMARK.md](docs/BENCHMARK.md) | R0 reference conclusions and source links |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Content identity and ownership, live commands and persistence migration |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Content identity and ownership, live commands and versioned persistence |
 | [UI_UX.md](docs/UI_UX.md) | Workspaces, layout, interaction and flow acceptance |
 | [DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) | Visual tokens, component states and asset licensing |
 | [OUTPUT_ARCHITECTURE.md](docs/OUTPUT_ARCHITECTURE.md) | Composition, output lifecycle, adapter transition and NDI feasibility |
 | [PLANS.md](PLANS.md) | Audit and baseline evidence, sequence, implementation checks and handoff |
 
-[README.md](README.md) remains the operating guide for the working v0.1 application through R2. [SOURCES.md](docs/SOURCES.md) records the technologies and assets actually shipped.
+[README.md](README.md) remains the operating guide. [SOURCES.md](docs/SOURCES.md) records the technologies and assets actually shipped.
 
 ## Baseline verification
 
@@ -56,19 +57,19 @@ Use the following order for integration. Each slice keeps the app runnable. Agre
 | --- | --- | --- | --- | --- |
 | **R0 · completed** | Named competitor references | Research conclusions in [BENCHMARK.md](docs/BENCHMARK.md) | Each reference maps to a ShowSure product decision and states the research method. | Copying a competitor surface or treating feature research as performance data |
 | **R1 · completed** | Audited Windows baseline | Source audit of `core.rs`, `operator.rs`, theme, outputs and persistence, consolidated above | Confirm audit input and compare local and remote baseline tips before revision. | Missing subsequent work or mistaking a working fallback for a future feature |
-| **R2 · delivered for review** | R0 and R1 | Authoritative product, UI, architecture, output and roadmap specifications | Docs agree on Friday scope, migration and live safety. Build/tests are recorded and the revision is published for review. | Conflicting definitions or changes to app behavior during the foundation revision |
-| **R3 · planned** | R2 review and shared model agreement | Models, legacy reader/converter, v2 JSON activation and live compatibility adapter. `src/core.rs`, new `src/core/model.rs` and `src/core/migration.rs`, `src/scripture.rs` and `src/sample.rs` adapters as needed | Open the legacy service normally with matching content and stable IDs after reopen. Exercise backup recovery, interrupted write and untouched legacy rollback. Verify the live step and rehearsal tests. | Lost legacy data, repeated sections collapsed, inconsistent references or an unsafe restart |
+| **R2 · approved** | R0 and R1 | Authoritative product, UI, architecture, output and roadmap specifications | Docs agree on Friday scope, content ownership and live safety. | Conflicting definitions or changes to app behavior during the foundation revision |
+| **R3 · completed** | R2 and shared model agreement | Stable v2 IDs and records, fresh versioned JSON, recovery and adapters for the existing operator and output paths. See `src/core/`. | Create and reopen a mixed service with stable IDs. Verify backup recovery, interrupted write handling, unchanged v0.1 files, and the existing live and rehearsal tests. | Invalid references, repeated cues lost, failed recovery, or unexpected publication after restart |
 | **R4 · planned** | R3 application adapter and design assets | Inter, Phosphor, three workspace shells, minimal Show, Setup Outputs and the existing named destination monitors. `src/operator.rs`, `src/operator/{theme,workspace,dialogs}.rs`, assets and licenses | Keyboard and pointer can reach Show, Edit and Setup. The live cue and playback continue when switching. Normal projector and Browser setup are reachable in Setup. Verify laptop and scaled layouts. | Focus conflicts, unreadable controls or rebuilding live/session owners at navigation time |
 | **R5 · planned** | R3 models and R4 workflow | Playlist lifecycle, searchable type-filtered library, context creation, song paste, general presentations, offline Scripture, media and countdown. Improved arrangements are a P1 slice. `src/core.rs`, `src/scripture.rs`, `src/operator/` | Create and reopen a realistic mixed service through Show and Edit. Reuse one song across playlists and prove occurrence edits stay local. Go Live and Previous/Next still follow the published order. | Losing raw lyrics, obscuring creation, or mutating a shared song through a local arrangement |
 | **R6 · planned** | R3 model, R4 Edit area, R5 content workflow, early offscreen result for renderer decisions | Shared canvas, drag/resize, inspector, editable seed Templates and Template persistence. `src/operator/`, `src/core/model.rs`, shared composition geometry | Move and resize text, shape and image elements directly at different zooms, reopen and confirm geometry. Edit a duplicate lower third without changing live output. Gate the editor and Template authoring on these checks. | DPI/zoom coordinate errors or draft Template edits leaking live |
 | **R7 · planned** | R3 output IDs, R4 monitor/Setup UI, R6 composition interface | Shared composition, compatibility Templates and Styles, Physical Display and Browser adapters, real per-output preview/status and whole-output clear. P1 adds reusable Style editing, image backgrounds and per-layer clears. `src/outputs.rs`, `src/outputs/`, new composition module and operator adapters | The same logical cue feeds both destinations with their own layouts. Clear or fail one and the other stays live. Reconnect safely. Verify text, images, countdown, native MP4/audio and muted OBS media. For P1, prove background persistence and visibility/clear isolation. | Browser URL or video regression, invisible overflow, failed display placement, dropped native audio or false preview claims |
 | **R8 · planned, optional for Friday** | Early feasibility result, R7 composition, pinned SDK terms/runtime and receiver | Optional Windows NDI sender and runtime diagnostics behind the output adapter. `src/outputs/ndi.rs` and Windows packaging | With the runtime installed, receive the alpha test scene in OBS on a separate machine and record pacing, overhead, simultaneous local output and reconnect. Without it, launch and present on both P0 transports. | Frame stalls, alpha artifacts, receiver compatibility or runtime distribution blockers |
-| **R9 · planned** | R3–R7 mandatory paths and candidate P1 features, with R8 evidence if included | Release candidate and regression rehearsal across the app, packaging and output hardware | Pass all P0 scope and rehearsal gates below. Include only validated P1 paths and record the delivered feature set and evidence. | Releasing without migration or venue evidence, or assuming a simulator verifies real outputs |
+| **R9 · planned** | R3–R7 mandatory paths and candidate P1 features, with R8 evidence if included | Release candidate and regression rehearsal across the app, packaging and output hardware | Pass all P0 scope and rehearsal gates below. Include only validated P1 paths and record the delivered feature set and evidence. | Releasing without persistence or venue evidence, or assuming a simulator verifies real outputs |
 
 ### Friday release gates
 
-1. Integrate the R3 compatibility path first. Start the NDI offscreen experiment after the initial migration slice, while later UI and renderer decisions are still open. Direct the remaining time toward one complete P0 service through R4–R7.
-2. Before Friday's release build, verify the migrated service path through Windows startup, Show, Edit and Setup switching, playlist management, library, content creation, and restart. Prove editing and workspace changes preserve the published cue, rehearsal sends no output updates, and long lyric and Scripture content remains complete.
+1. Use the R3 v2 storage path for one complete P0 service through R4–R7. Run the isolated offscreen experiment while the renderer decisions are still open.
+2. Before Friday's release build, verify a service prepared in v0.2 through Windows startup, Show, Edit and Setup switching, playlist management, library, content creation, and restart. Prove editing and workspace changes preserve the published cue, rehearsal sends no output updates, and long lyric and Scripture content remains complete.
 3. Use a physical secondary display and production-style OBS. Check placement, unplug/reconnect without operator-screen fallback, per-output preview and clearing, transparent Browser Source reconnect, audio/video behavior, timer and simultaneous operation. Run formatting, tests, lint and the release build. Record the hardware, artifact, and scope of the checks.
 4. If a P1 feature misses validation, omit it from the candidate while retaining its requirements. If a P0 gate misses, record the specific blocker and keep the v0.1 build available. Venue acceptance is a separate decision for Sunday's service. The December 12 rehearsal remains the venue check if production hardware is unavailable before Friday.
 
@@ -76,16 +77,18 @@ Use the following order for integration. Each slice keeps the app runnable. Agre
 
 | Risk or dependency | Resolution |
 | --- | --- |
-| Real-world v0.1 saves and interrupted Windows writes | Verify representative copies, back up before handoff, and exercise atomic replace, validation, backup and retry in R3. |
+| Interrupted Windows writes and invalid v2 state | Preserve the last valid state and verify atomic replace, backup recovery and protected failures in R3. |
 | Monitor identity can change with Windows display topology | Preserve the existing hidden-window verification and test disconnect, reordering and reopen on a real secondary monitor in R7/R9. |
 | Renderer differences and legacy Media Foundation child window | Share layout and layer decisions first. Require output-specific text and media parity before renderer replacement. Offscreen frames need an independent path. |
 | Inter/Phosphor version and notices | Pin the assets and record redistribution notices in R4. |
 | NDI runtime, frame budget and alpha receiver | Run the early feasibility test and verify pinned SDK terms, Windows runtime and an OBS receiver in R8. Keep the Browser fallback available. |
 | December 11 schedule | Prioritize the integrated P0 service, validate P1 selectively, and retain the recoverable baseline while open checks are resolved. |
 
-## R3 starting task
+## R3 foundation verification
 
-**Implement the read-only legacy service and room conversion test.** Use a synthetic fixture in `tests/fixtures/v1/` matching the audited `presentations/<id>.json` and `room.json` shapes. Include a repeated song with raw lyrics and metadata, referenced Scripture, a still, an MP4, a timer, an overlay and a blank, plus nondefault room values. Add the v2 IDs and records in `src/core/model.rs` and the pure conversion in `src/core/migration.rs`, exposed internally from `src/core.rs`. The first end-to-end test reads the fixture and checks cue order and payloads, repeat preservation, deterministic identities and the projector/Browser settings mapped through the compatibility defaults. Cover a valid backup when the primary is unusable. Run the existing tests alongside it. Keep the application on its legacy write path for this slice. The next slice adds the v2 store and fixture-backed startup activation.
+The Windows test suite exercises the active store through the same save, reopen and room methods used by the operator. It covers mixed content, repeated songs and cues, stable IDs through reorder and edits, shared references and detached arrangements, untouched v0.1 files, a busy writer, interrupted first save, corrupt or absent primary recovery, and preservation of unreadable or newer files. Existing live, media, lyric and Scripture tests remain in the suite. The output adapters still render through the established native and Browser paths. Physical display and the OBS program mix remain venue checks.
+
+Windows verification passed for all 15 tests, formatting, Clippy with warnings denied, the locked offline release build and OBS JavaScript syntax. The release executable opened a seven-item rehearsal sample twice using an isolated data root. The v2 state was unchanged on the second startup and the v0.1 sentinel file retained its checksum.
 
 ## Historical v0.1 acceptance
 

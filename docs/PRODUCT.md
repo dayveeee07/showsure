@@ -1,39 +1,28 @@
-# Product and UI handrails
+# ShowSure v0.2 product specification
 
-## What the operator sees
+ShowSure is a lightweight, native live presentation application for general-purpose events, with fast song preparation and offline Scripture for worship. A volunteer should be able to prepare a service quickly, see which destinations are live, and make deliberate changes during the service. The Windows app uses Rust, egui and eframe. Content and settings are local, and preparing or presenting a service requires no network account or internet connection.
 
-- **Start:** Open a recent presentation, create one by name, or duplicate the last service. Open the service order immediately after creating it.
-- **Prepare:** Reorder the service on the left and give the selected item's cue grid the center of the window. Show readable cue text and distinguish repeated sections by occurrence. Keep Live, Preview, and Up Next in a dedicated column. Put **Add Song**, **Scripture**, and **Add Media** above the service order and group other items under **More**.
-- **Present:** Clicking a cue updates Preview. **Go Live** publishes it to the configured destinations. **Previous Live** and **Next Live** move through the published service. Up Next follows the published service order. **Rehearse** changes preview only. Keep **Blank** and output status visible.
-- **Manage outputs:** Save a named room setup. In **Outputs**, show a thumbnail and state for each destination, identify connected monitors, and surface a missing destination. Each output can follow live, mirror another destination, or hold an independent cue such as a lobby welcome.
+## Operator workflow
 
-## Fast song entry
+1. **Prepare.** Create, reopen or duplicate a playlist and put library content in service order. Search locally as you type and filter by **All**, **Songs**, **Presentations**, **Scripture**, **Media**, or **Timers**. Show a creation action suited to the filter and keep frequent actions within reach. Sermons and announcements use ordinary presentations.
+2. **Create.** Paste lyrics into Add Song and see the cleaned cues before saving. Recognized headings become navigation, credits become metadata, and recognized chords are retained separately. Preserve uncertain lines and intentional repeats. Keep the original paste recoverable. Add Song can save the reusable entry and insert it in the current playlist. An arrangement can be edited for one playlist occurrence without changing the library item or its other uses.
+3. **Prepare and cue Scripture.** Use the bundled Scripture engine for planned passages and urgent Quick Scripture. Preview the complete result, in order, before sending it live. Text that cannot fit an enabled destination must be surfaced for correction. Preserve the full lyrics and Scripture in storage.
+4. **Present.** Keep Preview and Live distinct. **Go Live** publishes explicitly. **Previous Live**, **Next Live**, and **Up Next** use the published order. **Rehearse** keeps actions local. Workspace and editor changes leave the current live service running.
+5. **Monitor.** See each configured destination and its live status in Show. Configure destinations in Setup. Clear an output independently, and keep the established Physical Display and OBS Browser Source workflows available.
 
-Put **Paste Lyrics** directly in the Add Song flow. Show the cleaned preview immediately. **Add Song** saves the library entry and inserts it in the service order. Preserve verse, chorus, and bridge order, including intentional repeats. Treat section headings as navigation, recognized chords as stage data, and credits as song details. Remove identifiable paste clutter and extra spacing. Keep ambiguous lines and retain the original paste for restore or correction.
+[Operator workspaces](UI_UX.md) specifies the screen layout. [Content, storage and live-state contracts](ARCHITECTURE.md) govern ownership and publication. [Output behavior](OUTPUT_ARCHITECTURE.md) governs rendering, destination isolation and failure handling.
 
-## Visual direction
+## Friday beta scope
 
-Use charcoal as the working surface and blue for the primary action, selected cue, and focus. These are initial tokens to check in the native UI.
+Target a usable Windows beta on **Friday, December 11, 2026**. The v0.1 application already handles prepared services, live control and projector/OBS output. The R2 revision specifies v0.2. See [the baseline and roadmap](../PLANS.md) for implemented behavior, planned work and release evidence.
 
-| Role | Color |
+| Priority | Release scope |
 | --- | --- |
-| App background | `#121417` |
-| Panels | `#1B2027` |
-| Dividers | `#303946` |
-| Primary text | `#F4F7FB` |
-| Secondary text | `#B5BFCD` |
-| Primary action | `#285DC8` with `#F4F7FB` text |
-| Focus and selection accent | `#7EAFFF` |
+| **P0 · mandatory** | Show, Edit and Setup navigation, consistent design system, minimal Show workspace, playlist management, searchable library and built-in filters, fast song creation, general presentation creation, offline Scripture, existing stills/MP4 and countdown support, dedicated output configuration, individual output previews, Physical Display, Browser Output, persistence and live-state safety. Whole-output clear and restore remain safety controls. |
+| **P1 · validation required** | Basic visual editor with direct dragging and resizing, reusable Templates, independent Styles, image backgrounds, independent layer clearing, improved song arrangements and optional NDI with transparency. Include a P1 feature when its acceptance checks pass on the release candidate. |
 
-Use clear typographic hierarchy, spacing, and plain labels. Keep cue names and lyric previews legible on a smaller operator laptop. Aim for one main action per area. Use icon-only controls only where their purpose is clear or the text is supplied accessibly. Indicate **Preview**, **Live**, **Rehearsal**, and **Output disconnected** with words and visual treatment so color alone never carries the state. Keep the app chrome visually distinct from slide content.
+Direct presentation is a possible later operating mode. Preview followed by explicit publication is the v0.2 default. Independent output pagination needs a synchronization design before adoption.
 
-## Output defaults
+## Deferred
 
-| Destination | Default behavior |
-| --- | --- |
-| Projector | Full-screen slide content, background, media, and applicable overlays |
-| OBS | Transparent song and Scripture lower thirds and applicable broadcast overlays |
-| Stage | Current and next cues, timer, and private notes |
-| Lobby | Mirror the audience or hold a welcome slide or countdown |
-
-The room profile owns destination setup. The presentation owns the content and optional cue-specific routing. Background, slide, and overlay layers can be controlled independently on each destination. NDI uses these layouts and rules when added.
+Advanced animations, confidence and stage displays, additional Bible translations, custom categories and tags, PowerPoint and PDF import, cloud sync, MIDI and OSC, DeckLink, LED mapping, remote control and AI features fall outside the Friday scope. Separate lobby operation and FreeShow imports also remain outside this revision.

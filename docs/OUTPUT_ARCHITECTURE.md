@@ -1,0 +1,56 @@
+# Composition and output architecture
+
+The output controller consumes published state and applied room configuration. It resolves each destination independently. The operator uses those same resolved compositions in its individual output previews. [The domain contracts](ARCHITECTURE.md#domain-contracts) define what Templates, Styles, output records and publication own.
+
+## Composition contract
+
+A composition request contains the resolved slide or published layers, referenced applied Style and Templates, destination canvas and capabilities, runtime clear state, playback identities and a shared clock sample. Its result contains the publication revision, design canvas and aspect ratio, ordered draw operations per layer, asset references, active playback timings and layout diagnostics. Keep the request and result free of egui, DOM and Windows window objects.
+
+| Order, bottom to top | Layer contents and lifetime |
+| --- | --- |
+| 1 | **Background** holds a fill or still image. The layer can hold a playback source when supported. Its identity and start time survive lyric advance, overlay changes and temporary layer suppression until explicitly changed or stopped. The Friday target for authored backgrounds is images. |
+| 2 | **Media** holds cue-local stills or video with an asset reference, fitting mode and a playback key and start time. A new media take may start playback. Unrelated layer revisions do not seek or recreate it. |
+| 3 | **Slides** carries the authored or bound content for the current logical slide, including lyrics, Scripture and a countdown. Timer rendering uses a common deadline. |
+| 4 | **Overlays** contains the independently published graphics, text and subtitle that sit above the base content. |
+
+Resolve a content-type Template override first, then the default Template. Retain the authored slide elements and source content. Templates map dynamic bindings into the requested composition and may supply the visual framing. Each Template and slide uses a fixed-aspect design canvas with explicit width and height in design units, origin at the top left, and rectangular bounds for positioned elements. Scale proportionally to the destination viewport. Emit resolved text runs or line boxes, image quads with fit and clipping, and shapes with z-order and alpha. Define the normal source-over blend and explicit surface alpha, and normalize pixel representation at the transport boundary.
+
+The shared layout owns wrapping and fitting. Preserve deliberate lyric breaks and use Scripture word wrapping with the full passage and reference available. Fit within usable bounds. Mark overflow in Preview with the affected destination before publishing and allow the operator to revise the content or layout. If a changed destination size cannot render the complete cue, report a destination fault and clear its unsafe view. Avoid splitting or independently advancing one output. A shared content-authoring split applies to the common logical cue sequence.
+
+Style visibility defaults control which layers are shown. Session layer clears and whole-output clears are independent overrides scoped to an output ID. A clear latches across cue changes until explicit Restore, which shows the latest eligible content. Whole-output clear preserves subordinate layer clear flags. Clearing the Background on one destination leaves its clock intact and leaves all other destinations unchanged. Global Blank explicitly clears published layer content. The published order remains available for the next deliberate take. Physical Display uses black for a cleared surface. Browser and a transparent NDI destination use alpha zero. Transports report changes in health separately from the publication.
+
+## Destination lifecycle
+
+| Transport | Configuration and operation |
+| --- | --- |
+| **Physical Display** | Persist the selected monitor identity. Keep handles and geometry runtime-only. Start the viewport hidden and verify the physical target before showing it. Deny arming on the current operator monitor, hide immediately on target loss or an invalid relocation, and require an explicit reopen after reconnect or target reassignment. Preserve current projector media and native audio on the Windows default device. |
+| **Browser Output** | Keep the existing OBS Browser Source URL, loopback HTTP, transparent lower third and fullscreen media modes via compatible seed configurations. A destination owns its endpoint, including port. Reject conflicts and show the affected status. Keep MP4 range behavior and muted browser video. The source fails clear on a lost feed and can recover the latest state on the same endpoint. The current local app cannot verify what is visible in the OBS program mix. |
+| **NDI®** | Optional named sender with resolution and rational frame rate. Independently report runtime presence and send status. A missing or incompatible runtime leaves the destination unavailable and the application, Physical Display and Browser Output usable. Browser Output remains the documented fallback. Friday NDI scope is video with transparency subject to R8 validation. |
+
+An enabled destination is eligible for live publication. Startup may host an idle browser endpoint. A physical window still needs Open Display and carries no live content until a take. Show distinguishes **Idle**, **Live**, **Cleared**, and an actionable unavailable or disconnected status, plus disabled destinations where applicable. Previews come from each effective composition, after clear and visibility rules. They display the local output intent. If video frames cannot be read from the legacy playback adapter, identify the media and show its playback or fault state.
+
+Keep Setup edits in drafts. The explicit Apply action names the outputs affected by a Style or Template change. A transport address or device change disarms the affected destination and requires a deliberate activation there. Saving reusable assets, switching workspace and editing draft content never implicitly apply a live configuration. A failed apply keeps the last-good configuration where it can still be used. Destination failures remain isolated.
+
+## Transition from the v0.1 renderers
+
+| Existing path | Transition and checks |
+| --- | --- |
+| Native egui projector in `src/outputs.rs` | Start with full-frame and lower-third seed Templates matching the existing cue layouts. Route shared geometry, fitted text and layer decisions through an egui adapter. Keep hidden-window placement and output-local fallback behavior. |
+| Operator thumbnails in `src/operator.rs` | Use the same resolved composition at thumbnail size, including its effective clear state and Style. Keep content selection cards and Preview distinct from each published output monitor. |
+| OBS `src/outputs/obs.rs` and `obs.js/css` | First adapt the shared snapshot to the existing loopback payload and media routes. A versioned richer payload can carry shared draw geometry and line layout as the browser adapter transitions. Validate the old URL through a restart, transparent output over a colored backdrop, fullscreen still/MP4, clear/restore and no unintended publishing. |
+| Media Foundation window in `src/outputs/windows.rs` | Preserve the working child-window path for P0. It lays out video in a native child HWND and can reserve room for overlays. That surface supplies no pixels to an offscreen composite. Use separate media-layer playback keys across the adapters. True layered video needs a decoded frame or GPU texture source behind the same media interface. Require native audio, video, overlay and reconnect parity before a replacement. |
+
+## Early NDI feasibility
+
+R2 confirmed that the app uses eframe's Glow backend, a separate browser DOM renderer, and a Media Foundation player that paints into a child HWND. None exposes a shared render target today. Start with synthetic text, image and alpha fixtures independent of the HWND. The SDK describes packed RGBA and BGRA with straight alpha. Give a candidate frame an explicit width, height, format, row stride and presentation time. Convert channel order or premultiplied pixels at the handoff when needed. One 1920 × 1080 packed frame is about 7.9 MiB. One full-frame transfer at 30 fps moves about 237 MiB/s and three such buffers occupy about 23.7 MiB before textures and SDK allocations. These are byte counts. Timing and resource usage still need measurement. [NDI frame types](https://docs.ndi.video/all/developing-with-ndi/sdk/frame-types)
+
+Run the isolated offscreen test immediately after the initial R3 migration slice, before R6 and R7 renderer choices. Keep it outside the operator and transport runtime.
+
+1. Render transparent, opaque and partial-alpha patches, text with long lyrics and Scripture and a reference line, an image, and a frame counter at 1280 × 720 and 1920 × 1080. Produce RGBA and BGRA buffers, check channel order, alpha endpoints and partial blend edges, and composite the result over a light and dark reference background. Compare the rendered line order, wrap points and bounds with the expected composition.
+2. Measure a simple CPU raster baseline with reusable buffers. If it cannot hold the target, compare an offscreen GPU texture with a small staging/readback ring. Sample a completed buffer and record stall time and transfer latency. Keep readback away from the operator thread. Avoid the cost of capturing the Windows desktop. [Microsoft staging resource guidance](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_usage)
+3. Pace a 30 fps run for at least 60 seconds per candidate and size, including changing frames. Record resolution, GPU and driver, CPU, renderer, process working set, p50/p95 generation and transfer duration, late and dropped frames and peak buffer count. At the intended resolution the p95 generation plus transfer should fit within a 33.3 ms frame interval with bounded memory and no sustained missed frames. Record remaining CPU and frame-time headroom for the sender and other outputs. These measurements inform the implementation choice. R8 separately verifies end-to-end receiver pacing, transparency, reconnect and simultaneous output operation.
+4. Read the actual Windows Standard SDK EULA for the pinned version. Confirm the supported Windows x64 runtime and SDK ABI, the optional dynamic load path and approved installer or vendor runtime distribution route. Follow attribution, product link and trademark terms. Prefer the vendor runtime for the beta if permitted and available, and perform a clean-machine startup check with and without it. Verify buffer lifetime for async sending and isolate it from the operator loop. [NDI licensing](https://docs.ndi.video/all/developing-with-ndi/sdk/licensing) · [Software distribution](https://docs.ndi.video/all/developing-with-ndi/sdk/software-distribution) · [Sending](https://docs.ndi.video/all/developing-with-ndi/sdk/ndi-send)
+
+R2 is a source and SDK-documentation investigation. The offscreen experiment, SDK EULA check for the selected package, and receiver test are open. Record the chosen route and measured result before starting R8. If performance, alpha or distribution remains unverified, omit NDI from the Friday build and retain Browser Output.
+
+NDI® is a registered trademark of Vizrt NDI AB.

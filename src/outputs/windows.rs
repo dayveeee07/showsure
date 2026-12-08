@@ -4,6 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
@@ -126,6 +127,19 @@ fn utf16(buffer: &[u16]) -> String {
 
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain([0]).collect()
+}
+
+pub(super) fn operator_window(cc: &eframe::CreationContext<'_>) -> Option<HWND> {
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+pub(super) fn window_monitor(window: HWND) -> Option<HMONITOR> {
+    // The operator owns this HWND for the lifetime of the application.
+    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) };
+    (!monitor.0.is_null()).then_some(monitor)
 }
 
 pub(super) fn find_projector(title: &str) -> Option<HWND> {

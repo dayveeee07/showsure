@@ -16,6 +16,7 @@ pub(super) fn empty_state() -> State {
             styles: seed_styles(),
         },
         room: configured_room(Room::default()),
+        last_opened_playlist: None,
     }
 }
 
@@ -38,18 +39,41 @@ pub(super) fn open_playlist(library: &ContentLibrary, playlist: &Playlist) -> Pr
                     .arrangement
                     .as_ref()
                     .map_or(record.content.slides(), |local| &local.slides);
-                Item {
-                    library_id: record.id.clone(),
-                    occurrence_id: entry.id.clone(),
-                    detached: entry.arrangement.is_some(),
-                    title: record.title.clone(),
-                    cues: slides.iter().map(operator_cue).collect(),
-                    original: raw_lyrics(&record.content).map(str::to_owned),
-                    credits: record.credits.clone(),
-                    chords: record.chords.clone(),
-                }
+                operator_item(
+                    record,
+                    entry.id.clone(),
+                    entry.arrangement.is_some(),
+                    slides,
+                )
             })
             .collect(),
+    }
+}
+
+pub(super) fn library_item_for_operator(record: &LibraryItem) -> Item {
+    operator_item(
+        record,
+        OccurrenceId::new(unique_id()),
+        false,
+        record.content.slides(),
+    )
+}
+
+fn operator_item(
+    record: &LibraryItem,
+    occurrence_id: OccurrenceId,
+    detached: bool,
+    slides: &[Slide],
+) -> Item {
+    Item {
+        library_id: record.id.clone(),
+        occurrence_id,
+        detached,
+        title: record.title.clone(),
+        cues: slides.iter().map(operator_cue).collect(),
+        original: raw_lyrics(&record.content).map(str::to_owned),
+        credits: record.credits.clone(),
+        chords: record.chords.clone(),
     }
 }
 

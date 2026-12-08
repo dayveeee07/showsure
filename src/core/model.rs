@@ -38,6 +38,8 @@ pub struct State {
     pub schema_version: u32,
     pub content: ContentLibrary,
     pub room: Room,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_opened_playlist: Option<PlaylistId>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

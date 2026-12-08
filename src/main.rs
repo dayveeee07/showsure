@@ -41,8 +41,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 780.0])
-            .with_min_inner_size([900.0, 650.0]),
+            .with_inner_size([1280.0, 720.0])
+            .with_min_inner_size([760.0, 480.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };

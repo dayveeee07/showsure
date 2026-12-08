@@ -1,15 +1,14 @@
 use std::collections::HashSet;
 
 use eframe::egui::{
-    self, Button, ComboBox, Context, DragValue, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui,
+    self, Button, Context, DragValue, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui,
 };
 
-use crate::core::{Content, Item, Layout, Presentation};
-use crate::outputs;
+use crate::core::{Content, Item, Presentation};
 use crate::scripture;
 
 use super::theme::{ACCENT, ATTENTION, DIVIDER, INSET, PANEL, card, primary, secondary};
-use super::{Operator, cue_excerpt, output_thumbnail};
+use super::{Operator, cue_excerpt};
 
 pub(super) enum Dialog {
     Presentation(NewPresentation),
@@ -17,13 +16,12 @@ pub(super) enum Dialog {
     Scripture(ScriptureEditor),
     Item(NewItem),
     Remove(usize),
-    Outputs,
+    CueText(CueTextEditor),
 }
 
 impl Dialog {
-    pub(super) fn scripture(quick: bool) -> Self {
+    pub(super) fn scripture() -> Self {
         Self::Scripture(ScriptureEditor {
-            quick,
             focus: true,
             ..ScriptureEditor::default()
         })
@@ -113,8 +111,6 @@ impl SongEditor {
 pub(super) struct ScriptureEditor {
     query: String,
     result: Option<Result<Item, String>>,
-    selected: usize,
-    quick: bool,
     focus: bool,
 }
 
@@ -145,10 +141,10 @@ impl Operator {
             Dialog::Scripture(_) => ("scripture-editor", 515.0),
             Dialog::Item(_) => ("item-editor", 425.0),
             Dialog::Remove(_) => ("remove-item", 365.0),
-            Dialog::Outputs => ("room-outputs", 655.0),
+            Dialog::CueText(_) => ("cue-text", 425.0),
         };
         let response = Modal::new(Id::new(id))
-            .frame(card(PANEL, DIVIDER, 18))
+            .frame(card(PANEL, DIVIDER, 16).corner_radius(12))
             .show(ctx, |ui| {
                 ui.set_width(width.min((ctx.content_rect().width() - 62.0).max(220.0)));
                 match &mut dialog {
@@ -157,7 +153,7 @@ impl Operator {
                     Dialog::Scripture(draft) => self.scripture_dialog(ui, draft),
                     Dialog::Item(draft) => self.item_dialog(ui, draft),
                     Dialog::Remove(index) => self.remove_dialog(ui, *index),
-                    Dialog::Outputs => self.outputs_dialog(ui),
+                    Dialog::CueText(draft) => self.cue_text_dialog(ui, draft),
                 }
             });
         if !response.inner
@@ -192,7 +188,11 @@ impl Operator {
             };
             self.open(presentation);
             self.dirty_presentation = true;
-            self.save_presentation();
+            if self.save_presentation()
+                && let Some(playlist) = &self.presentation
+            {
+                self.remember_playlist(&playlist.id.clone());
+            }
             return true;
         }
         cancel
@@ -201,12 +201,14 @@ impl Operator {
     fn song_dialog(&mut self, ui: &mut Ui, draft: &mut SongEditor) -> bool {
         let editing = draft.edit_index.is_some();
         ui.heading(if editing { "Edit lyrics" } else { "Add Song" });
-        if !editing {
+        if editing {
+            secondary(ui, "Save edits to this playlist item.");
+        } else {
             ui.menu_button("Use a saved song", |ui| {
                 let mut seen = HashSet::new();
                 let mut selection = None;
                 ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
-                    for item in self.recent.iter().flat_map(|service| &service.items) {
+                    for item in &self.library {
                         if let Some(original) = &item.original
                             && seen.insert((&item.title, original))
                             && ui.button(&item.title).clicked()
@@ -306,35 +308,9 @@ impl Operator {
     }
 
     fn scripture_dialog(&mut self, ui: &mut Ui, draft: &mut ScriptureEditor) -> bool {
-        ui.heading(if draft.quick {
-            "Quick Scripture"
-        } else {
-            "Scripture"
-        });
+        ui.heading("Add Scripture");
         secondary(ui, "World English Bible, Protestant Edition · offline");
-        ui.label("Book, chapter and verse");
-        let (search, enter) = ui
-            .horizontal(|ui| {
-                let field = ui.add(
-                    TextEdit::singleline(&mut draft.query)
-                        .hint_text("John 3:16–18")
-                        .desired_width((ui.available_width() - 90.0).max(100.0)),
-                );
-                let enter = enter_pressed(ui, &field);
-                if field.changed() {
-                    draft.result = None;
-                }
-                focus_first(&field, &mut draft.focus);
-                let search = ui
-                    .add_enabled(!draft.query.trim().is_empty(), Button::new("Look up"))
-                    .clicked();
-                (search, enter)
-            })
-            .inner;
-        if (search || enter) && !draft.query.trim().is_empty() {
-            draft.result = Some(scripture::lookup(&draft.query));
-            draft.selected = 0;
-        }
+        draft.search(ui);
         match &draft.result {
             Some(Ok(item)) => {
                 ScrollArea::vertical()
@@ -342,12 +318,8 @@ impl Operator {
                     .max_height(220.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for (index, cue) in item.cues.iter().enumerate() {
-                            if draft.quick {
-                                ui.radio_value(&mut draft.selected, index, &cue.label);
-                            } else {
-                                ui.label(RichText::new(&cue.label).strong());
-                            }
+                        for cue in &item.cues {
+                            ui.label(RichText::new(&cue.label).strong());
                             if let Content::Text { text, .. } = &cue.content {
                                 ui.label(text);
                             }
@@ -361,18 +333,9 @@ impl Operator {
             None => {}
         }
         let valid = matches!(&draft.result, Some(Ok(item)) if !item.cues.is_empty());
-        let button = if draft.quick {
-            "Send to Preview"
-        } else {
-            "Add Scripture"
-        };
-        let (commit, cancel) = dialog_actions(ui, button, valid);
+        let (commit, cancel) = dialog_actions(ui, "Add Scripture", valid);
         if commit && let Some(Ok(item)) = draft.result.take() {
-            if draft.quick {
-                self.stage_quick(item, draft.selected);
-            } else {
-                self.add_item(item);
-            }
+            self.add_item(item);
             return true;
         }
         cancel
@@ -458,158 +421,13 @@ impl Operator {
         }
         remove || cancel
     }
-
-    fn outputs_dialog(&mut self, ui: &mut Ui) -> bool {
-        ui.heading("Outputs");
-        ui.horizontal(|ui| {
-            ui.label("Room");
-            self.dirty_room |= ui
-                .add(TextEdit::singleline(&mut self.room.name).desired_width(265.0))
-                .changed();
-        });
-        ui.separator();
-        ui.columns(2, |columns| {
-            let projector = &mut columns[0];
-            projector.label(RichText::new("Projector").strong());
-            secondary(projector, self.outputs.projector_status());
-            let projector_live = self.outputs.projector_open();
-            output_thumbnail(
-                projector,
-                self.session.live.as_ref().filter(|_| projector_live),
-                self.session
-                    .live_overlay
-                    .as_ref()
-                    .filter(|_| projector_live),
-                self.room.projector_layout,
-                false,
-            );
-            let selected = self
-                .monitors
-                .iter()
-                .find(|monitor| self.room.projector_monitor.as_ref() == Some(&monitor.id));
-            let monitor_label = selected.map_or_else(
-                || {
-                    if self.room.projector_monitor.is_some() {
-                        "Saved display unavailable"
-                    } else {
-                        "Choose a display"
-                    }
-                },
-                |monitor| monitor.label.as_str(),
-            );
-            let available = selected.is_some();
-            let before = self.room.projector_monitor.clone();
-            projector.add_enabled_ui(!self.session.rehearsal, |ui| {
-                ComboBox::from_id_salt("projector-monitor")
-                    .selected_text(monitor_label)
-                    .width(230.0)
-                    .show_ui(ui, |ui| {
-                        for monitor in &self.monitors {
-                            ui.selectable_value(
-                                &mut self.room.projector_monitor,
-                                Some(monitor.id.clone()),
-                                &monitor.label,
-                            );
-                        }
-                    });
-                self.dirty_room |= layout(ui, "projector-layout", &mut self.room.projector_layout);
-            });
-            let changed = self.room.projector_monitor != before;
-            if changed {
-                self.dirty_room = true;
-                self.outputs.set_projector_open(false);
-            }
-            projector.horizontal_wrapped(|ui| {
-                let is_open = self.outputs.projector_open();
-                if ui
-                    .add_enabled(
-                        (available && !changed) && !self.session.rehearsal,
-                        Button::new(if is_open {
-                            "Close projector"
-                        } else {
-                            "Open projector"
-                        }),
-                    )
-                    .clicked()
-                {
-                    self.outputs.set_projector_open(!is_open);
-                }
-                if ui.button("Refresh displays").clicked() {
-                    self.monitors = outputs::monitors();
-                }
-            });
-            let obs = &mut columns[1];
-            obs.label(RichText::new("OBS Browser Source").strong());
-            secondary(obs, self.outputs.obs_status());
-            let obs_live = !self.session.obs_clear && self.outputs.obs_url().is_some();
-            let obs_cue = self.session.live.as_ref().filter(|cue| {
-                obs_live
-                    && match cue.content {
-                        Content::Image { .. } | Content::Video { .. } => {
-                            self.room.obs_layout == Layout::Fullscreen
-                        }
-                        Content::Text { .. } | Content::Countdown { .. } => true,
-                        Content::Blank | Content::Overlay { .. } => false,
-                    }
-            });
-            output_thumbnail(
-                obs,
-                obs_cue,
-                self.session.live_overlay.as_ref().filter(|_| obs_live),
-                self.room.obs_layout,
-                true,
-            );
-            if let Some(url) = self.outputs.obs_url() {
-                obs.label(RichText::new(&url).monospace());
-                if obs.button("Copy OBS URL").clicked() {
-                    obs.ctx().copy_text(url);
-                }
-            }
-            obs.add_enabled_ui(!self.session.rehearsal, |ui| {
-                self.dirty_room |= layout(ui, "obs-layout", &mut self.room.obs_layout);
-                if self.session.obs_clear {
-                    if ui.button("Restore OBS").clicked() {
-                        self.session.restore_obs();
-                    }
-                } else if ui.button("Clear OBS").clicked() {
-                    self.session.clear_obs();
-                }
-            });
-        });
-        ui.separator();
-        if let Some(error) = &self.error {
-            ui.label(RichText::new(error).color(ATTENTION));
-        } else {
-            secondary(
-                ui,
-                if self.dirty_room {
-                    "Unsaved room settings"
-                } else {
-                    "Room settings saved locally"
-                },
-            );
-        }
-        if self.session.rehearsal {
-            secondary(ui, "Live output controls are paused during rehearsal.");
-        }
-        let (save, done) = dialog_actions(ui, "Save room", !self.room.name.trim().is_empty());
-        if save {
-            self.save_room();
-        }
-        done
-    }
 }
 
 fn dialog_actions(ui: &mut Ui, action: &str, enabled: bool) -> (bool, bool) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         let commit = primary(ui, action, enabled).clicked();
-        let close_label = if action == "Save room" {
-            "Done"
-        } else {
-            "Cancel"
-        };
-        let cancel = ui.button(close_label).clicked();
+        let cancel = ui.button("Cancel").clicked();
         (commit, cancel)
     })
     .inner
@@ -627,24 +445,130 @@ fn enter_pressed(ui: &Ui, response: &egui::Response) -> bool {
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter))
 }
 
-fn layout(ui: &mut Ui, id: &str, layout: &mut Layout) -> bool {
-    let previous = *layout;
-    ui.horizontal(|ui| {
-        ui.label("Layout");
-        ComboBox::from_id_salt(id)
-            .selected_text(layout_name(*layout))
-            .show_ui(ui, |ui| {
-                for value in [Layout::Fullscreen, Layout::LowerThird] {
-                    ui.selectable_value(layout, value, layout_name(value));
-                }
-            });
-    });
-    previous != *layout
+pub(super) struct CueTextEditor {
+    item: usize,
+    cue: usize,
+    text: String,
+    subtitle: Option<String>,
+    focus: bool,
 }
 
-fn layout_name(layout: Layout) -> &'static str {
-    match layout {
-        Layout::Fullscreen => "Full screen",
-        Layout::LowerThird => "Lower third",
+impl CueTextEditor {
+    pub(super) fn new(item: usize, cue: usize, text: String, subtitle: Option<String>) -> Self {
+        Self {
+            item,
+            cue,
+            text,
+            subtitle,
+            focus: true,
+        }
+    }
+}
+
+impl ScriptureEditor {
+    fn search(&mut self, ui: &mut Ui) {
+        let (search, enter) = ui
+            .horizontal(|ui| {
+                let field = ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .hint_text("Book, chapter and verse · e.g. John 3:16")
+                        .desired_width((ui.available_width() - 88.0).max(90.0)),
+                );
+                let enter = enter_pressed(ui, &field);
+                if field.changed() {
+                    self.result = None;
+                }
+                focus_first(&field, &mut self.focus);
+                let search = ui
+                    .add_enabled(!self.query.trim().is_empty(), Button::new("Look up"))
+                    .clicked();
+                (search, enter)
+            })
+            .inner;
+        if (search || enter) && !self.query.trim().is_empty() {
+            self.result = Some(scripture::lookup(&self.query));
+        }
+    }
+}
+
+impl Operator {
+    pub(super) fn open_scripture_drawer(&mut self) {
+        self.switch_workspace(super::Workspace::Show);
+        self.drawer
+            .get_or_insert_with(ScriptureEditor::default)
+            .focus = true;
+    }
+
+    pub(super) fn scripture_drawer(&mut self, ui: &mut Ui) {
+        let Some(draft) = &mut self.drawer else {
+            return;
+        };
+        draft.search(ui);
+        let mut staged = None;
+        ScrollArea::vertical()
+            .id_salt("quick-scripture-results")
+            .max_height(88.0)
+            .show(ui, |ui| match &draft.result {
+                Some(Ok(item)) => {
+                    for (index, cue) in item.cues.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.button(format!("Preview {}", cue.label)).clicked() {
+                                staged = Some((item.clone(), index));
+                            }
+                            ui.add(egui::Label::new(cue_excerpt(cue)).truncate())
+                                .on_hover_text(cue_excerpt(cue));
+                        });
+                    }
+                }
+                Some(Err(error)) => {
+                    ui.label(RichText::new(error).color(ATTENTION));
+                }
+                None => {
+                    secondary(ui, "World English Bible, Protestant Edition · offline");
+                }
+            });
+        if let Some((item, index)) = staged {
+            self.stage_quick(item, index);
+        }
+    }
+
+    fn cue_text_dialog(&mut self, ui: &mut Ui, draft: &mut CueTextEditor) -> bool {
+        ui.heading("Edit slide text");
+        secondary(ui, "Applies to this playlist item.");
+        let response = ui.add(
+            TextEdit::multiline(&mut draft.text)
+                .desired_rows(4)
+                .desired_width(f32::INFINITY),
+        );
+        focus_first(&response, &mut draft.focus);
+        if let Some(subtitle) = &mut draft.subtitle {
+            ui.label("Subtitle");
+            ui.add(TextEdit::singleline(subtitle).desired_width(f32::INFINITY));
+        }
+        let (save, cancel) = dialog_actions(ui, "Save text", !draft.text.trim().is_empty());
+        if save
+            && let Some(cue) = self
+                .presentation
+                .as_mut()
+                .and_then(|playlist| playlist.items.get_mut(draft.item))
+                .and_then(|item| item.cues.get_mut(draft.cue))
+        {
+            let text = draft.text.trim().to_owned();
+            cue.content = match &draft.subtitle {
+                Some(subtitle) => Content::Overlay {
+                    text,
+                    subtitle: subtitle.trim().to_owned(),
+                },
+                None => Content::Text {
+                    text,
+                    reference: None,
+                },
+            };
+            self.select(draft.item, draft.cue);
+            self.dirty_presentation = true;
+            self.save_presentation();
+            return true;
+        }
+        cancel
     }
 }

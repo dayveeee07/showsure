@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::adapter;
-use super::model::{SCHEMA_VERSION, State};
-use super::{Presentation, Room, unique_id};
+use super::model::{PlaylistId, SCHEMA_VERSION, State};
+use super::{Item, Presentation, Room, unique_id};
 
 pub struct Store {
     directory: PathBuf,
@@ -63,6 +63,31 @@ impl Store {
             .iter()
             .map(|playlist| adapter::open_playlist(&state.content, playlist))
             .collect())
+    }
+
+    pub fn library(&self) -> io::Result<Vec<Item>> {
+        let Loaded { state, .. } = self.load()?;
+        Ok(state
+            .content
+            .items
+            .iter()
+            .map(adapter::library_item_for_operator)
+            .collect())
+    }
+
+    pub fn last_opened_playlist(&self) -> io::Result<Option<String>> {
+        Ok(self
+            .load()?
+            .state
+            .last_opened_playlist
+            .map(|id| id.as_str().to_owned()))
+    }
+
+    pub fn remember_opened_playlist(&self, id: &str) -> io::Result<()> {
+        self.write(|state| {
+            state.last_opened_playlist = Some(PlaylistId::new(id));
+            Ok(())
+        })
     }
 
     pub fn load_room(&self) -> io::Result<Room> {

@@ -4,9 +4,9 @@ A Windows-first worship presenter written in native Rust with egui and eframe. T
 
 ## Run ShowSure
 
-Open `target\release\showsure.exe`. Choose **New Presentation**, open a saved service under **Open Recent**, or use **Duplicate Presentation**. ShowSure autosaves presentations and keeps the room setup in a separate file under `%LOCALAPPDATA%\ShowSure`. Media stays at the path you selected.
+Open `target\release\showsure.exe`. Use **Show** to select and publish slides, **Edit** to update playlist content, and **Setup** to configure the outputs. In **Playlists…**, create, reopen or duplicate a presentation. ShowSure autosaves presentations under `%LOCALAPPDATA%\ShowSure` and opens the last playlist when available. Media stays at the path you selected.
 
-To add the editable sample service to Open Recent, run this from the project folder.
+To install the editable sample playlist, run this from the project folder.
 
 ```powershell
 .\target\release\showsure.exe --sample
@@ -16,10 +16,10 @@ The sample contains a welcome image, countdown, original song, offline Scripture
 
 ## Set up the room
 
-1. In ShowSure, open **Outputs**, choose the physical projector under **Display**, then open the projector and save the room settings.
-2. Open OBS and add a **Browser** source. Paste the URL shown in ShowSure. Use the OBS canvas width and height, such as 1920 × 1080. The default is `http://127.0.0.1:17358/`. If OBS opens the source before ShowSure is running, refresh the Browser Source after starting ShowSure.
+1. Go to **Setup → Outputs**. Under **Physical Display**, select the Windows display and layout, apply the changes, then choose **Open Display**. Use **Identify in Windows** to match the monitor number to the screen.
+2. In OBS, add a **Browser** source and paste the URL from **Setup → Outputs → Browser Output**. Use the OBS canvas width and height, such as 1920 × 1080. The default is `http://127.0.0.1:17358/`. If OBS opens the source before ShowSure is running, refresh the Browser Source after starting ShowSure.
 3. Select a cue in the center grid to see it in **Preview**. Click **Go Live** or press **F5** to send it to the outputs. **Up Next** shows what follows in the published order. Use **Up/Down** to move Preview and **Page Up/Page Down** to step the published service. **F6** opens Quick Scripture. Escape closes the fullscreen projector when that window has focus.
-4. Use **Clear OBS** to take ShowSure off the stream while the projector continues. **Restore OBS** brings back the current live content. **Rehearse** keeps cue actions in Preview. Set the OBS layout to **Lower third** for lyrics, Scripture, and overlays over your existing OBS scene.
+4. Use **Clear** on the Browser Output preview in **Show** to take ShowSure off the stream. **Restore** returns the current live content. **Rehearsal** keeps cue actions in Preview. In **Setup**, choose **Lower third** for lyrics, Scripture and overlays over an OBS scene. After applying a port change, choose **Start Browser** and copy the new URL.
 
 For live video, the projector plays sound through the Windows default playback device. To send that sound to the stream, route it through your room audio or OBS capture once. Fullscreen OBS video is muted to avoid duplicate playback.
 

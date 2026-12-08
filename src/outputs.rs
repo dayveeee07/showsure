@@ -1,3 +1,4 @@
+use std::net::TcpListener;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,9 +23,12 @@ const WHITE: Color32 = Color32::from_rgb(244, 247, 251);
 pub struct Outputs {
     obs: Option<obs::ObsServer>,
     obs_port: Option<u16>,
+    pending_obs: Option<TcpListener>,
     obs_key: Option<ObsKey>,
     obs_status: String,
+    operator_window: Option<::windows::Win32::Foundation::HWND>,
     projector_requested: bool,
+    projector_verified: bool,
     projector_status: String,
     projector_title: String,
     target_display: Option<Monitor>,
@@ -46,13 +50,16 @@ struct ObsKey {
 }
 
 impl Outputs {
-    pub fn new() -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         Self {
             obs: None,
             obs_port: None,
+            pending_obs: None,
             obs_key: None,
             obs_status: "OBS source starting".into(),
+            operator_window: windows::operator_window(cc),
             projector_requested: false,
+            projector_verified: false,
             projector_status: "Projector closed".into(),
             projector_title: format!("ShowSure Projector · {}", std::process::id()),
             target_display: None,
@@ -81,6 +88,14 @@ impl Outputs {
         self.projector_requested
     }
 
+    pub fn projector_showing(&self) -> bool {
+        self.projector_verified
+    }
+
+    pub fn projector_media_error(&self) -> bool {
+        self.media_error.is_some()
+    }
+
     pub fn projector_status(&self) -> &str {
         &self.projector_status
     }
@@ -94,6 +109,29 @@ impl Outputs {
             .as_ref()
             .filter(|server| server.running())
             .map(obs::ObsServer::url)
+    }
+
+    pub fn disarm_browser(&mut self, port: u16, listener: TcpListener) {
+        self.obs_port = Some(port);
+        self.obs = None;
+        self.obs_key = None;
+        self.pending_obs = Some(listener);
+        self.obs_status = "Browser Output stopped · Start Browser to activate the new port".into();
+    }
+
+    pub fn start_browser(&mut self, port: u16) {
+        self.obs_port = Some(port);
+        self.obs_key = None;
+        let candidate = self.pending_obs.take().map_or_else(
+            || obs::ObsServer::start(port),
+            obs::ObsServer::from_listener,
+        );
+        match candidate {
+            Ok(server) => self.obs = Some(server),
+            Err(error) => {
+                self.obs_status = format!("Browser port {port} unavailable · {error}");
+            }
+        }
     }
 
     pub fn update(&mut self, ctx: &egui::Context, room: &Room, session: &Session) {
@@ -114,15 +152,7 @@ impl Outputs {
 
     fn update_obs(&mut self, room: &Room, session: &Session) {
         if self.obs_port != Some(room.obs_port) {
-            self.obs_port = Some(room.obs_port);
-            self.obs = None;
-            self.obs_key = None;
-            match obs::ObsServer::start(room.obs_port) {
-                Ok(server) => self.obs = Some(server),
-                Err(error) => {
-                    self.obs_status = format!("OBS port {} unavailable · {error}", room.obs_port)
-                }
-            }
+            self.start_browser(room.obs_port);
         }
         let Some(server) = self.obs.as_ref() else {
             return;
@@ -158,6 +188,7 @@ impl Outputs {
 
     fn close_projector(&mut self, status: &str) {
         self.projector_requested = false;
+        self.projector_verified = false;
         self.projector_status = status.to_owned();
         self.target_display = None;
         self.video = None;
@@ -201,6 +232,19 @@ impl Outputs {
             }
             self.target_display = Some(display);
         }
+        if let Some(target) = &self.target_display {
+            match self.operator_window.and_then(windows::window_monitor) {
+                Some(operator_display) if operator_display != target.handle => {}
+                Some(_) => {
+                    self.close_projector("Physical Display must use a separate monitor");
+                    return;
+                }
+                None => {
+                    self.close_projector("Could not verify the operator monitor");
+                    return;
+                }
+            }
+        }
         ctx.request_repaint_after(DISPLAY_POLL);
 
         let cue = session.live.as_ref();
@@ -219,6 +263,7 @@ impl Outputs {
             self.projector_status = self.media_error.clone().unwrap_or(display_label);
         }
 
+        self.projector_verified = verified;
         let mut close = false;
         // The eframe viewport must start hidden. Win32 verifies the physical monitor before showing it.
         let builder = egui::ViewportBuilder::default()
@@ -368,7 +413,7 @@ fn load_image(ctx: &egui::Context, path: &Path) -> Result<TextureHandle, String>
     Ok(ctx.load_texture("showsure-projector-image", image, TextureOptions::LINEAR))
 }
 
-fn paint_slide(
+pub(crate) fn paint_slide(
     painter: &egui::Painter,
     frame: Rect,
     layout: Layout,
@@ -442,7 +487,7 @@ fn paint_slide(
     }
 }
 
-fn paint_overlay(painter: &egui::Painter, area: Rect, name: &str, subtitle: &str) {
+pub(crate) fn paint_overlay(painter: &egui::Painter, area: Rect, name: &str, subtitle: &str) {
     let rect = area.shrink2(Vec2::new(area.width() * 0.16, area.height() * 0.14));
     painter.rect_filled(rect, 6.0, OVERLAY_BG);
     let edge = Rect::from_min_max(
@@ -485,6 +530,26 @@ fn paint_overlay(painter: &egui::Painter, area: Rect, name: &str, subtitle: &str
     }
 }
 
+pub(crate) fn install_projector_font(fonts: &mut egui::FontDefinitions) {
+    let mut projector_fonts = fonts.families[&egui::FontFamily::Proportional].clone();
+    if let Some(windows) = std::env::var_os("WINDIR")
+        && let Ok(bytes) =
+            std::fs::read(std::path::PathBuf::from(windows).join("Fonts/segoeui.ttf"))
+    {
+        fonts
+            .font_data
+            .insert("Segoe UI".into(), egui::FontData::from_owned(bytes).into());
+        projector_fonts.insert(0, "Segoe UI".into());
+    }
+    fonts
+        .families
+        .insert(projector_font(13.0).family, projector_fonts);
+}
+
+fn projector_font(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("Projector".into()))
+}
+
 fn fitting_text(
     painter: &egui::Painter,
     text: &str,
@@ -494,7 +559,7 @@ fn fitting_text(
     color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
     loop {
-        let mut job = LayoutJob::simple(text.to_owned(), FontId::proportional(size), color, width);
+        let mut job = LayoutJob::simple(text.to_owned(), projector_font(size), color, width);
         job.halign = Align::Center;
         let galley = painter.layout_job(job);
         if galley.size().y <= height || size <= 7.0 {
@@ -505,12 +570,7 @@ fn fitting_text(
 }
 
 fn preserve_lyric_lines(painter: &egui::Painter, text: &str, width: f32, size: f32) -> f32 {
-    let unwrapped = painter.layout(
-        text.to_owned(),
-        FontId::proportional(size),
-        WHITE,
-        f32::INFINITY,
-    );
+    let unwrapped = painter.layout(text.to_owned(), projector_font(size), WHITE, f32::INFINITY);
     // Give the original lines room for glyph rounding while retaining readable text for long lines.
     size * (width * 0.98 / unwrapped.size().x.max(1.0)).clamp(0.74, 1.0)
 }
@@ -539,12 +599,15 @@ mod tests {
     #[test]
     fn projector_preserves_lyric_lines_and_wraps_scripture_between_words() {
         let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        install_projector_font(&mut fonts);
+        ctx.set_fonts(fonts);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let painter = ctx.layer_painter(egui::LayerId::background());
             let lyrics = "Carry our prayer into the morning\nLet the weary find a home";
             let starting_size = 148.0;
             let width = painter
-                .layout(lyrics.to_owned(), FontId::proportional(starting_size), WHITE, f32::INFINITY)
+                .layout(lyrics.to_owned(), projector_font(starting_size), WHITE, f32::INFINITY)
                 .size().x * 0.88;
             let lyric_size = preserve_lyric_lines(&painter, lyrics, width, starting_size);
             let lyric_galley = fitting_text(&painter, lyrics, width, 700.0, lyric_size, WHITE);

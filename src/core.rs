@@ -215,8 +215,7 @@ struct ServiceOrder {
 pub struct PlannedCue {
     pub item_title: String,
     pub cue: Cue,
-    item: usize,
-    index: usize,
+    occurrence_id: OccurrenceId,
 }
 
 impl Session {
@@ -241,19 +240,12 @@ impl Session {
             cues: presentation
                 .items
                 .iter()
-                .enumerate()
-                .flat_map(|(item, entry)| {
-                    entry
-                        .cues
-                        .iter()
-                        .cloned()
-                        .enumerate()
-                        .map(move |(index, cue)| PlannedCue {
-                            item_title: entry.title.clone(),
-                            cue,
-                            item,
-                            index,
-                        })
+                .flat_map(|entry| {
+                    entry.cues.iter().cloned().map(|cue| PlannedCue {
+                        item_title: entry.title.clone(),
+                        cue,
+                        occurrence_id: entry.occurrence_id.clone(),
+                    })
                 })
                 .collect(),
             position,
@@ -311,13 +303,17 @@ impl Session {
         } else {
             self.live.as_ref()
         };
-        if self.live_from_order && order.presentation_id == presentation.id && active.is_some() {
-            let item = presentation.items.get(planned.item)?;
-            if item.title == planned.item_title
-                && item.cues.get(planned.index) == Some(&planned.cue)
-            {
-                return Some((planned.item, planned.index));
-            }
+        if self.live_from_order
+            && order.presentation_id == presentation.id
+            && active == Some(&planned.cue)
+        {
+            let (index, item) = presentation
+                .items
+                .iter()
+                .enumerate()
+                .find(|(_, item)| item.occurrence_id == planned.occurrence_id)?;
+            let cue = item.cues.iter().position(|cue| cue == &planned.cue)?;
+            return Some((index, cue));
         }
         None
     }
@@ -640,6 +636,11 @@ mod tests {
         assert_eq!(session.live_selection(&service), Some((0, 0)));
         assert_eq!(session.live_position(), Some((1, 2)));
         assert_eq!(session.live_neighbor(1).unwrap().item_title, "Prayer");
+        service.items.swap(0, 1);
+        assert_eq!(session.live_selection(&service), Some((1, 0)));
+        service.items[1].cues[0].content = text("Edited");
+        assert_eq!(session.live_selection(&service), None);
+        assert_eq!(session.live, welcome);
         session.select(&other, 0, 0);
         assert_eq!(session.live, welcome);
         assert_eq!(session.live_item_title(), Some("Welcome"));

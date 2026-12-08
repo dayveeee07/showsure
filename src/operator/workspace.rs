@@ -2,17 +2,19 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Button, Color32, Context, FontId, Id, Pos2, Rect, Response, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, text::LayoutJob,
+    self, Align, Align2, Button, Color32, Context, FontId, Id, Label, Pos2, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    text::LayoutJob,
 };
 
-use crate::core::{Content, Cue, Item};
+use crate::core::{Content, Cue, Item, Layout};
 
+use super::dialogs::{CueTextEditor, Dialog, SongEditor};
 use super::theme::{
-    self, ACCENT, ACTIVE, ATTENTION, DIVIDER, INSET, Icon, MUTED, PANEL, RAIL, TEXT, card, glyph,
-    paint_icon, primary, rail, secondary,
+    self, ACCENT, ACTIVE, ATTENTION, BACKGROUND, DIVIDER, ELEVATED, INSET, Icon, MUTED, PANEL,
+    SELECTED, TEXT, focus_outline, glyph, icon_button, paint_icon, panel, primary, secondary,
 };
-use super::{CueCardSize, Operator, cue_card, cue_excerpt, cue_surface, paint_cue_text};
+use super::{CueSurfaceSize, Operator, cue_excerpt, cue_surface, paint_cue_text};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum CueDensity {
@@ -54,8 +56,11 @@ impl Operator {
             (None, 0, Id::new("no-item"))
         };
         let Some(item) = item else {
-            ui.heading("Cues");
-            secondary(ui, "Add or select an item in the service order.");
+            ui.heading("Slides");
+            secondary(
+                ui,
+                "Select a playlist item or look up a verse with Quick Scripture.",
+            );
             return;
         };
         let live_cue = self
@@ -69,29 +74,37 @@ impl Operator {
             })
             .map(|(_, cue)| cue);
 
-        card(PANEL, DIVIDER, 13).show(ui, |ui| {
-            ui.set_width((ui.available_width() - 2.0).max(100.0));
-            ui.horizontal(|ui| {
-                glyph(ui, item_icon(item), 21.0, ACCENT);
-                ui.add(egui::Label::new(RichText::new(&item.title).size(24.0).strong()).truncate())
-                    .on_hover_text(&item.title);
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(item_kind(item)).color(ACCENT));
-                secondary(ui, count_cues(item));
-                if item.cues.len() > 1 {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.selectable_value(&mut self.cue_density, CueDensity::Compact, "Compact");
-                        ui.selectable_value(
-                            &mut self.cue_density,
-                            CueDensity::Standard,
-                            "Standard",
-                        );
-                    });
-                }
-            });
+        ui.horizontal(|ui| {
+            glyph(ui, item_icon(item), 24.0, ACCENT);
+            ui.add(Label::new(RichText::new(&item.title).font(theme::semibold(20.0))).truncate())
+                .on_hover_text(&item.title);
         });
-        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            secondary(ui, format!("{} · {}", item_kind(item), count_cues(item)));
+            if item.cues.len() > 1 {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.selectable_value(&mut self.cue_density, CueDensity::Compact, "Compact");
+                    ui.selectable_value(&mut self.cue_density, CueDensity::Standard, "Standard");
+                });
+            } else {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(if live_cue == Some(0) {
+                            "Published + selected"
+                        } else {
+                            "Selected"
+                        })
+                        .font(theme::medium(12.0))
+                        .color(if live_cue == Some(0) {
+                            ACTIVE
+                        } else {
+                            ACCENT
+                        }),
+                    );
+                });
+            }
+        });
+        ui.add_space(8.0);
         if item.cues.len() == 1 {
             let cue = item.cues[0].clone();
             self.single_cue_workspace(ui, &cue);
@@ -162,239 +175,462 @@ impl Operator {
     }
 
     fn single_cue_workspace(&mut self, ui: &mut Ui, cue: &Cue) {
-        let canvas_width = ui.available_width().min(1260.0);
-        let max_height = (ui.available_height() - 85.0).max(128.0);
-        let height = (canvas_width * 0.55).min(max_height).clamp(128.0, 610.0);
-        ScrollArea::vertical()
-            .id_salt("single-cue")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let inset = ((ui.available_width() - canvas_width) * 0.5).max(0.0);
-                ui.horizontal(|ui| {
-                    ui.add_space((inset - ui.spacing().item_spacing.x).max(0.0));
-                    card(PANEL, DIVIDER, 12).show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width((canvas_width - 26.0).max(100.0));
-                            cue_surface(
-                                ui,
-                                Some(cue),
-                                None,
-                                &mut self.preview_image,
-                                CueCardSize {
-                                    height,
-                                    countdown: None,
-                                    detail: None,
-                                },
-                                "",
-                            );
-                            match &cue.content {
-                                Content::Countdown { seconds } => {
-                                    ui.add_space(4.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Duration");
-                                        let mut duration = *seconds;
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut duration)
-                                                    .range(1..=86_400)
-                                                    .suffix(" s")
-                                                    .update_while_editing(false),
-                                            )
-                                            .changed()
-                                        {
-                                            self.edit_countdown(duration);
-                                        }
-                                        for (label, value) in [
-                                            ("15 s", 15),
-                                            ("30 s", 30),
-                                            ("1 min", 60),
-                                            ("5 min", 300),
-                                        ] {
-                                            if ui
-                                                .selectable_label(*seconds == value, label)
-                                                .clicked()
-                                            {
-                                                self.edit_countdown(value);
-                                            }
-                                        }
-                                    });
-                                }
-                                Content::Image { path } | Content::Video { path } => {
-                                    ui.horizontal_wrapped(|ui| {
-                                        glyph(ui, Icon::Media, 16.0, MUTED);
-                                        if let Some(file) = path.file_name() {
-                                            secondary(ui, file.to_string_lossy().as_ref());
-                                        }
-                                        if ui.button("Replace file").clicked() {
-                                            self.replace_media();
-                                        }
-                                    });
-                                }
-                                _ => {}
-                            }
-                        });
-                    });
-                });
+        let available = ui.available_width();
+        let width = available.min((ui.available_height() * 16.0 / 9.0).max(180.0));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space((available - width) * 0.5);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                cue_surface(
+                    ui,
+                    Some(cue),
+                    None,
+                    &mut self.preview_image,
+                    CueSurfaceSize {
+                        height: width * 9.0 / 16.0,
+                        countdown: None,
+                    },
+                    "",
+                );
             });
-    }
-
-    pub(super) fn monitor_rail(&mut self, ctx: &Context) {
-        let width = (ctx.content_rect().width() * 0.24).clamp(246.0, 428.0);
-        egui::SidePanel::right("cue-monitors")
-            .resizable(false)
-            .exact_width(width)
-            .frame(rail().outer_margin(egui::Margin::symmetric(6, 3)))
-            .show(ctx, |ui| {
-                let vertical_limit = ((ui.available_height() - 371.0) * 0.5).max(68.0);
-                let aspect_height = ((ui.available_width() - 24.0) * 9.0 / 16.0).min(216.0);
-                let height = vertical_limit.min(aspect_height);
-                ScrollArea::vertical()
-                    .id_salt("monitor-stack")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.monitors_workspace(ui, height));
-            });
-    }
-
-    fn monitors_workspace(&mut self, ui: &mut Ui, height: f32) {
-        let live_time = self.countdown_remaining(ui.ctx());
-        let playing = self.session.live.is_some() || self.session.live_overlay.is_some();
-        let live_detail = self
-            .session
-            .live_item_title()
-            .zip(self.session.live.as_ref())
-            .map(|(item, cue)| {
-                if item == cue.label {
-                    item.to_owned()
-                } else {
-                    format!("{item} · {}", cue.label)
-                }
-            });
-        cue_card(
-            ui,
-            "Live",
-            if playing { ACTIVE } else { MUTED },
-            self.session.live.as_ref(),
-            self.session.live_overlay.as_ref(),
-            &mut self.live_image,
-            CueCardSize {
-                height,
-                countdown: live_time,
-                detail: live_detail.as_deref(),
-            },
-        );
-        self.destination_status(ui);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    self.session.live_neighbor(-1).is_some() && !self.session.rehearsal,
-                    Button::new("Previous Live"),
-                )
-                .on_hover_text("Page Up")
-                .clicked()
-            {
-                self.session.step_live(-1);
-            }
-            if ui
-                .add_enabled(
-                    self.session.live_neighbor(1).is_some() && !self.session.rehearsal,
-                    Button::new("Next Live"),
-                )
-                .on_hover_text("Page Down")
-                .clicked()
-            {
-                self.session.step_live(1);
-            }
-            if let Some((position, length)) = self.session.live_position() {
-                secondary(ui, format!("{position} / {length}"));
-            }
         });
-        ui.add_space(4.0);
-        let label = if self.session.rehearsal {
-            "Preview · Rehearsal"
-        } else {
-            "Preview"
-        };
-        cue_card(
-            ui,
-            label,
-            ACCENT,
-            self.session.preview.as_ref(),
-            None,
-            &mut self.preview_image,
-            CueCardSize {
-                height,
-                countdown: None,
-                detail: None,
-            },
-        );
-        let publish = ui
-            .with_layout(
-                egui::Layout::top_down_justified(egui::Align::Center),
-                |ui| {
-                    primary(
+    }
+
+    pub(super) fn show_workspace(&mut self, ctx: &Context, countdown: Option<u32>) {
+        self.show_toolbar(ctx);
+        self.playlist_rail(ctx, true);
+        if self.show_monitors {
+            let width = (ctx.content_rect().width() * 0.21).clamp(204.0, 306.0);
+            egui::SidePanel::right("show-monitors")
+                .resizable(false)
+                .exact_width(width)
+                .frame(panel(PANEL, 12))
+                .show(ctx, |ui| {
+                    let available = ui.available_height();
+                    let height = if available < 460.0 {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ((available - 204.0) / 3.0).clamp(48.0, 90.0)
+                    } else {
+                        ((available - 248.0) / 3.0).clamp(60.0, 144.0)
+                    };
+                    ScrollArea::vertical()
+                        .id_salt("monitor-stack")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.monitors_workspace(ui, height, countdown));
+                });
+        }
+        egui::CentralPanel::default()
+            .frame(panel(BACKGROUND, 16))
+            .show(ctx, |ui| {
+                egui::TopBottomPanel::bottom("resources")
+                    .frame(panel(BACKGROUND, 0))
+                    .show_inside(ui, |ui| {
+                        ui.separator();
+                        let is_open = self.drawer.is_some();
+                        if icon_button(ui, Icon::Drawer, "Quick Scripture", is_open, true)
+                            .on_hover_text("Open offline Scripture lookup (F6)")
+                            .clicked()
+                        {
+                            if is_open {
+                                self.drawer = None;
+                            } else {
+                                self.open_scripture_drawer();
+                            }
+                        }
+                        if is_open {
+                            self.scripture_drawer(ui);
+                        }
+                    });
+                self.cue_workspace(ui);
+            });
+    }
+
+    fn show_toolbar(&mut self, ctx: &Context) {
+        egui::TopBottomPanel::top("show-controls")
+            .frame(panel(BACKGROUND, 8))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if primary(
                         ui,
                         "Go Live  F5",
                         self.session.preview.is_some() && !self.session.rehearsal,
                     )
-                    .on_hover_text("Send Preview to the live outputs")
+                    .on_hover_text("Publish Preview")
                     .clicked()
-                },
-            )
-            .inner;
-        if publish {
-            self.session.publish();
-        }
-        card(PANEL, DIVIDER, 11).show(ui, |ui| {
-            ui.set_width((ui.available_width() - 2.0).max(90.0));
-            ui.horizontal(|ui| {
-                glyph(ui, Icon::Play, 15.0, ACCENT);
-                ui.label(RichText::new("Up Next").size(15.0).strong());
+                    {
+                        self.session.publish();
+                    }
+                    for (label, key, offset) in
+                        [("Previous", "Page Up", -1), ("Next", "Page Down", 1)]
+                    {
+                        let enabled =
+                            self.session.live_neighbor(offset).is_some() && !self.session.rehearsal;
+                        if ui
+                            .add_enabled(enabled, Button::new(label))
+                            .on_hover_text(key)
+                            .clicked()
+                        {
+                            self.session.step_live(offset);
+                        }
+                    }
+                    let live = self.session.live.is_some() || self.session.live_overlay.is_some();
+                    if icon_button(
+                        ui,
+                        Icon::Stop,
+                        "Blank",
+                        false,
+                        live && !self.session.rehearsal,
+                    )
+                    .on_hover_text("Blank both outputs")
+                    .clicked()
+                    {
+                        self.session.blank();
+                    }
+                    ui.separator();
+                    if ui
+                        .selectable_label(self.session.rehearsal, "Rehearsal")
+                        .clicked()
+                    {
+                        self.session.rehearsal = !self.session.rehearsal;
+                    }
+                    if self.session.live_overlay.is_some()
+                        && ui
+                            .add_enabled(!self.session.rehearsal, Button::new("Clear overlay"))
+                            .clicked()
+                    {
+                        self.session.clear_overlay();
+                    }
+                    if icon_button(ui, Icon::Screen, "Monitors", self.show_monitors, true).clicked()
+                    {
+                        self.show_monitors = !self.show_monitors;
+                    }
+                    if let Some(playlist) = &self.presentation {
+                        let title = &playlist.title;
+                        ui.add(Label::new(RichText::new(title).color(MUTED)).truncate())
+                            .on_hover_text(title);
+                    }
+                });
             });
+    }
+
+    fn monitors_workspace(&mut self, ui: &mut Ui, height: f32, countdown: Option<u32>) {
+        ui.horizontal(|ui| {
+            glyph(ui, Icon::Preview, 16.0, ACCENT);
+            ui.label(
+                RichText::new("Preview")
+                    .font(theme::semibold(14.0))
+                    .color(ACCENT),
+            );
+            if let Some(cue) = &self.session.preview {
+                ui.add(Label::new(RichText::new(&cue.label).small().color(MUTED)).truncate())
+                    .on_hover_text(&cue.label);
+            }
+        });
+        let height = height.min(ui.available_width() * 9.0 / 16.0);
+        cue_surface(
+            ui,
+            self.session.preview.as_ref(),
+            None,
+            &mut self.preview_image,
+            CueSurfaceSize {
+                height,
+                countdown: None,
+            },
+            "Select a slide",
+        );
+        ui.horizontal(|ui| {
+            glyph(ui, Icon::Play, 16.0, MUTED);
+            ui.label(RichText::new("Up next").font(theme::medium(12.0)));
             if let Some(next) = self.session.live_neighbor(1) {
                 let title = if next.item_title == next.cue.label {
                     next.item_title.clone()
                 } else {
                     format!("{} · {}", next.item_title, next.cue.label)
                 };
-                ui.label(RichText::new(title).strong());
-                let excerpt = cue_excerpt(&next.cue);
-                if !excerpt.is_empty() && excerpt != next.cue.label {
-                    secondary(ui, excerpt);
-                }
-            } else if self.session.live_position().is_some() {
-                secondary(ui, "End of service");
+                ui.add(Label::new(RichText::new(&title).small().color(MUTED)).truncate())
+                    .on_hover_text(title);
             } else {
-                secondary(ui, "Go Live to start the service order.");
+                secondary(
+                    ui,
+                    if self.session.live_position().is_some() {
+                        "End of playlist"
+                    } else {
+                        "—"
+                    },
+                );
             }
         });
-    }
-
-    fn destination_status(&self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let projector = self.outputs.projector_open();
-            status_pill(
+        ui.separator();
+        ui.label(RichText::new("Outputs").font(theme::semibold(14.0)));
+        let display_open = self.outputs.projector_showing();
+        let display_status = if self.outputs.projector_media_error() {
+            ("Media fault", ATTENTION)
+        } else if display_open
+            && (self.session.live.is_some() || self.session.live_overlay.is_some())
+        {
+            ("Live", ACTIVE)
+        } else if self.outputs.projector_open() && !display_open {
+            ("Opening", MUTED)
+        } else if self.room.projector_monitor.is_none() {
+            ("No display", MUTED)
+        } else if !display_open && self.outputs.projector_status() != "Projector closed" {
+            ("Unavailable", ATTENTION)
+        } else {
+            ("Idle", MUTED)
+        };
+        output_heading(
+            ui,
+            Icon::Screen,
+            "Physical Display",
+            display_status,
+            self.outputs.projector_status(),
+        );
+        output_surface(
+            ui,
+            height,
+            false,
+            self.room.projector_layout,
+            self.session.live.as_ref().filter(|_| display_open),
+            self.session.live_overlay.as_ref().filter(|_| display_open),
+            &mut self.live_image,
+            countdown,
+        );
+        if let Some(cue) = self.session.live.as_ref().filter(|_| display_open)
+            && matches!(cue.content, Content::Video { .. })
+        {
+            secondary(
                 ui,
-                Icon::Screen,
-                if projector {
-                    "Projector open"
+                if self.outputs.projector_media_error() {
+                    "Video fault"
                 } else {
-                    "Projector closed"
+                    "Native video · file shown"
                 },
-                if projector { ACTIVE } else { MUTED },
-                self.outputs.projector_status(),
             );
-            let (text, color) = if self.session.obs_clear {
-                ("OBS cleared", ATTENTION)
-            } else if self.outputs.obs_url().is_some() {
-                ("OBS URL ready", ACCENT)
+        }
+
+        let browser_ready = self.outputs.obs_url().is_some();
+        let browser_visible = browser_ready && !self.session.obs_clear;
+        let browser_cue = self.session.live.as_ref().filter(|cue| {
+            browser_visible
+                && match cue.content {
+                    Content::Image { .. } | Content::Video { .. } => {
+                        self.room.obs_layout == Layout::Fullscreen
+                    }
+                    Content::Text { .. } | Content::Countdown { .. } => true,
+                    Content::Blank | Content::Overlay { .. } => false,
+                }
+        });
+        let browser_overlay = self
+            .session
+            .live_overlay
+            .as_ref()
+            .filter(|_| browser_visible);
+        let browser_status = if !browser_ready {
+            ("Unavailable", ATTENTION)
+        } else if self.session.obs_clear {
+            ("Cleared", ATTENTION)
+        } else if browser_cue.is_some() || browser_overlay.is_some() {
+            ("Live", ACTIVE)
+        } else {
+            ("Idle", MUTED)
+        };
+        output_heading(
+            ui,
+            Icon::Broadcast,
+            "Browser Output",
+            browser_status,
+            self.outputs.obs_status(),
+        );
+        output_surface(
+            ui,
+            height,
+            true,
+            self.room.obs_layout,
+            browser_cue,
+            browser_overlay,
+            &mut self.live_image,
+            countdown,
+        );
+        let browser_video =
+            browser_cue.is_some_and(|cue| matches!(cue.content, Content::Video { .. }));
+        ui.horizontal_wrapped(|ui| {
+            let action = if self.session.obs_clear {
+                "Restore"
             } else {
-                ("OBS unavailable", MUTED)
+                "Clear"
             };
-            status_pill(ui, Icon::Broadcast, text, color, self.outputs.obs_status());
+            if ui
+                .add_enabled(
+                    browser_ready && !self.session.rehearsal,
+                    Button::new(action),
+                )
+                .on_hover_text(format!("{action} Browser Output only"))
+                .clicked()
+            {
+                if self.session.obs_clear {
+                    self.session.restore_obs();
+                } else {
+                    self.session.clear_obs();
+                }
+            }
+            let note = if browser_video {
+                "Muted video · file shown"
+            } else {
+                "Local preview"
+            };
+            ui.add(Label::new(RichText::new(note).small().color(MUTED)).truncate())
+                .on_hover_text("Shows what ShowSure sends. OBS controls the program mix.");
         });
     }
 
-    fn countdown_remaining(&mut self, ctx: &Context) -> Option<u32> {
+    pub(super) fn edit_workspace(&mut self, ctx: &Context) {
+        self.playlist_rail(ctx, false);
+        let width = (ctx.content_rect().width() * 0.21).clamp(190.0, 266.0);
+        egui::SidePanel::right("edit-inspector")
+            .resizable(false)
+            .exact_width(width)
+            .frame(panel(PANEL, 12))
+            .show(ctx, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.inspector(ui));
+            });
+        egui::CentralPanel::default()
+            .frame(panel(BACKGROUND, 16))
+            .show(ctx, |ui| {
+                self.edit_canvas(ui);
+            });
+    }
+
+    fn editable_item(&self) -> Option<(&Item, usize, usize)> {
+        let (index, cue) = self.session.selected?;
+        Some((self.presentation.as_ref()?.items.get(index)?, index, cue))
+    }
+
+    fn edit_canvas(&mut self, ui: &mut Ui) {
+        let Some((item, index, selected)) = self.editable_item() else {
+            ui.heading("Slide editor");
+            secondary(ui, "Select an item in the playlist to edit it.");
+            return;
+        };
+        let title = item.title.clone();
+        let cue = item.cues[selected].clone();
+        let labels: Vec<_> = item.cues.iter().map(|cue| cue.label.clone()).collect();
+        ui.horizontal(|ui| {
+            glyph(ui, item_icon(item), 24.0, ACCENT);
+            ui.add(Label::new(RichText::new(title).font(theme::semibold(20.0))).truncate());
+        });
+        ui.horizontal(|ui| {
+            secondary(
+                ui,
+                format!(
+                    "{} · Slide {} of {}",
+                    item_kind(item),
+                    selected + 1,
+                    labels.len()
+                ),
+            );
+        });
+        if labels.len() > 1 {
+            let mut choice = selected;
+            egui::ComboBox::from_id_salt("edit-slide")
+                .selected_text(format!("{}  {}", selected + 1, labels[selected]))
+                .show_ui(ui, |ui| {
+                    for (index, label) in labels.iter().enumerate() {
+                        ui.selectable_value(&mut choice, index, format!("{}  {label}", index + 1));
+                    }
+                });
+            if choice != selected {
+                self.select(index, choice);
+            }
+        }
+        ui.separator();
+        self.single_cue_workspace(ui, &cue);
+    }
+
+    fn inspector(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            glyph(ui, Icon::Inspector, 20.0, MUTED);
+            ui.label(RichText::new("Properties").font(theme::semibold(15.0)));
+        });
+        ui.separator();
+        let Some((item, index, selected)) = self.editable_item() else {
+            secondary(ui, "No slide selected");
+            return;
+        };
+        let cue = item.cues[selected].clone();
+        ui.label(RichText::new(&cue.label).font(theme::semibold(14.0)));
+        secondary(ui, item_kind(item));
+        if item.original.is_some() {
+            secondary(ui, count_cues(item));
+            if icon_button(ui, Icon::Edit, "Edit lyrics", false, true).clicked() {
+                self.dialog = Some(Dialog::Song(SongEditor::edit(index, item)));
+            }
+            secondary(ui, "Edits apply to this playlist item.");
+            return;
+        }
+        match cue.content {
+            Content::Countdown { mut seconds } => {
+                ui.label("Duration");
+                let duration = ui.add(
+                    egui::DragValue::new(&mut seconds)
+                        .range(1..=86_400)
+                        .suffix(" s")
+                        .update_while_editing(false),
+                );
+                if duration.changed() {
+                    self.edit_countdown(seconds);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (label, value) in
+                        [("15 s", 15), ("30 s", 30), ("1 min", 60), ("5 min", 300)]
+                    {
+                        if ui.selectable_label(seconds == value, label).clicked() {
+                            self.edit_countdown(value);
+                        }
+                    }
+                });
+            }
+            Content::Image { path } | Content::Video { path } => {
+                if let Some(file) = path.file_name() {
+                    secondary(ui, file.to_string_lossy());
+                }
+                if ui.button("Replace file").clicked() {
+                    self.replace_media();
+                }
+            }
+            Content::Text {
+                text,
+                reference: None,
+            } => {
+                if icon_button(ui, Icon::Edit, "Edit text", false, true).clicked() {
+                    self.dialog = Some(Dialog::CueText(CueTextEditor::new(
+                        index, selected, text, None,
+                    )));
+                }
+            }
+            Content::Overlay { text, subtitle } => {
+                if icon_button(ui, Icon::Edit, "Edit overlay", false, true).clicked() {
+                    self.dialog = Some(Dialog::CueText(CueTextEditor::new(
+                        index,
+                        selected,
+                        text,
+                        Some(subtitle),
+                    )));
+                }
+            }
+            Content::Text {
+                reference: Some(reference),
+                ..
+            } => {
+                secondary(ui, reference);
+            }
+            Content::Blank => {}
+        }
+    }
+
+    pub(super) fn countdown_remaining(&mut self, ctx: &Context) -> Option<u32> {
         if self.live_revision != self.session.revision {
             self.live_revision = self.session.revision;
             self.live_since = Instant::now();
@@ -412,18 +648,92 @@ impl Operator {
     }
 }
 
-fn status_pill(ui: &mut Ui, icon: Icon, label: &str, color: Color32, detail: &str) {
-    theme::panel(PANEL, 5)
-        .corner_radius(8)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                glyph(ui, icon, 13.0, color);
-                ui.label(RichText::new(label).size(11.5).color(color));
-            });
-        })
-        .response
-        .on_hover_text(detail);
+fn output_heading(ui: &mut Ui, icon: Icon, title: &str, status: (&str, Color32), detail: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        glyph(ui, icon, 16.0, MUTED);
+        ui.label(RichText::new(title).font(theme::medium(12.0)));
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.add(Label::new(RichText::new(status.0).small().color(status.1)).truncate());
+        });
+    })
+    .response
+    .on_hover_text(detail);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn output_surface(
+    ui: &mut Ui,
+    height: f32,
+    browser: bool,
+    layout: Layout,
+    cue: Option<&Cue>,
+    overlay: Option<&Cue>,
+    image: &mut super::CueImage,
+    countdown: Option<u32>,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 8.0, INSET);
+    if browser {
+        let cell = 12.0;
+        for row in 0..(rect.height() / cell).ceil() as usize {
+            for col in (row % 2..(rect.width() / cell).ceil() as usize).step_by(2) {
+                let min = rect.min + Vec2::new(col as f32, row as f32) * cell;
+                painter.rect_filled(
+                    Rect::from_min_size(min, Vec2::splat(cell)).intersect(rect),
+                    0.0,
+                    PANEL,
+                );
+            }
+        }
+    }
+    let mut frame = rect;
+    if overlay.is_some() {
+        frame.max.y -= height * 0.24;
+    }
+    match cue.map(|cue| &cue.content) {
+        Some(Content::Text { text, reference }) => {
+            crate::outputs::paint_slide(&painter, frame, layout, text, reference.as_deref())
+        }
+        Some(Content::Countdown { seconds }) => {
+            let remaining = countdown.unwrap_or(*seconds);
+            crate::outputs::paint_slide(
+                &painter,
+                frame,
+                layout,
+                &format!("{}:{:02}", remaining / 60, remaining % 60),
+                None,
+            );
+        }
+        Some(Content::Image { .. }) => {
+            if let Some(texture) = image.for_cue(ui.ctx(), cue) {
+                let size = texture.size_vec2();
+                let scale = (frame.width() / size.x).min(frame.height() / size.y);
+                painter.image(
+                    texture.id(),
+                    Rect::from_center_size(frame.center(), size * scale),
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        }
+        Some(Content::Video { path }) => {
+            let title = path.file_name().map(|name| name.to_string_lossy());
+            paint_cue_text(
+                ui,
+                frame,
+                title.as_deref().unwrap_or("MP4 video").to_owned(),
+                None,
+                true,
+            );
+        }
+        _ => {}
+    }
+    if let Some(Content::Overlay { text, subtitle }) = overlay.map(|cue| &cue.content) {
+        let area = Rect::from_min_max(frame.left_bottom(), rect.max);
+        crate::outputs::paint_overlay(&painter, area, text, subtitle);
+    }
 }
 
 pub(super) fn service_row(
@@ -434,20 +744,21 @@ pub(super) fn service_row(
     live: bool,
 ) -> Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 51.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, staged, &item.title)
     });
     let painter = ui.painter_at(rect);
     let hover = ui.style().interact(&response);
     let color = if staged {
-        Color32::from_rgb(29, 49, 77)
+        SELECTED
     } else if response.hovered() {
         hover.weak_bg_fill
     } else {
-        RAIL
+        PANEL
     };
-    painter.rect_filled(rect, 9, color);
+    painter.rect_filled(rect, 8, color);
+    focus_outline(ui, &response);
     if staged || live || response.has_focus() {
         let bar = Rect::from_min_size(
             rect.min + Vec2::new(2.0, 8.0),
@@ -456,29 +767,29 @@ pub(super) fn service_row(
         painter.rect_filled(bar, 2, if live { ACTIVE } else { ACCENT });
     }
     painter.text(
-        rect.min + Vec2::new(10.0, 8.0),
+        rect.min + Vec2::new(8.0, 6.0),
         Align2::LEFT_TOP,
         (index + 1).to_string(),
-        FontId::monospace(11.0),
+        FontId::proportional(11.0),
         MUTED,
     );
     paint_icon(
         &painter,
-        Rect::from_min_size(rect.min + Vec2::new(29.0, 16.0), Vec2::splat(16.0)),
+        Rect::from_min_size(rect.min + Vec2::new(25.0, 12.0), Vec2::splat(16.0)),
         item_icon(item),
         if staged { ACCENT } else { MUTED },
     );
-    let left = rect.left() + 53.0;
+    let left = rect.left() + 46.0;
     let width = rect.right() - left - 7.0;
     let title = Rect::from_min_size(Pos2::new(left, rect.top() + 6.0), Vec2::new(width, 20.0));
-    paint_lines(ui, title, &item.title, 15.0, TEXT, 1);
+    paint_lines(ui, title, &item.title, 13.0, TEXT, 1);
     let status = if live {
         "Live".to_owned()
     } else {
         count_cues(item)
     };
     let detail = format!("{}  ·  {status}", item_kind(item));
-    let line = Rect::from_min_size(Pos2::new(left, rect.top() + 29.0), Vec2::new(width, 17.0));
+    let line = Rect::from_min_size(Pos2::new(left, rect.top() + 24.0), Vec2::new(width, 17.0));
     paint_lines(
         ui,
         line,
@@ -509,9 +820,9 @@ fn cue_tile(
         .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, staged, &label));
     let painter = ui.painter_at(rect);
     let fill = if staged {
-        Color32::from_rgb(20, 35, 57)
+        SELECTED
     } else if response.hovered() {
-        Color32::from_rgb(24, 33, 47)
+        ELEVATED
     } else {
         INSET
     };
@@ -524,31 +835,29 @@ fn cue_tile(
     };
     painter.rect(
         rect,
-        12,
+        8,
         fill,
         Stroke::new(if staged { 1.5_f32 } else { 1.0_f32 }, border),
         StrokeKind::Inside,
     );
+    focus_outline(ui, &response);
     let padded = rect.shrink2(Vec2::new(10.0, 8.0));
     let mut heading = padded;
     heading.max.y = heading.min.y + 19.0;
-    if live {
-        painter.text(
-            heading.right_top(),
-            Align2::RIGHT_TOP,
-            "LIVE",
-            FontId::proportional(10.5),
-            ACTIVE,
-        );
-        heading.max.x -= 33.0;
+    if live || staged {
+        let state = match (live, staged) {
+            (true, true) => "LIVE · SELECTED",
+            (true, false) => "LIVE",
+            _ => "SELECTED",
+        };
+        let font = theme::medium(9.0);
+        let color = if live { ACTIVE } else { ACCENT };
+        let marker = painter.layout_no_wrap(state.to_owned(), font, color);
+        let width = marker.size().x;
+        painter.galley(heading.right_top() - Vec2::new(width, -2.0), marker, color);
+        heading.max.x -= width + 6.0;
     }
-    let section_color = if cue.label.starts_with("Chorus") {
-        Color32::from_rgb(177, 207, 255)
-    } else if cue.label.starts_with("Bridge") {
-        Color32::from_rgb(183, 169, 244)
-    } else {
-        MUTED
-    };
+    let section_color = MUTED;
     paint_lines(
         ui,
         heading,
@@ -559,7 +868,29 @@ fn cue_tile(
     );
     let mut body = padded;
     body.min.y += 20.0;
-    paint_cue_text(ui, body, text.to_owned(), None, true);
+    let body = body.shrink2(Vec2::new(4.0, 4.0));
+    let painter = ui.painter_at(body);
+    let size = (body.width() * 0.08).clamp(11.0, 22.0);
+    let layout = |size: f32, max_rows| {
+        let mut job = LayoutJob::simple(
+            text.to_owned(),
+            FontId::proportional(size),
+            TEXT,
+            body.width(),
+        );
+        job.halign = Align::Center;
+        job.wrap.max_rows = max_rows;
+        painter.layout_job(job)
+    };
+    let galley = [size, size * 0.85, 11.0]
+        .into_iter()
+        .map(|size| layout(size, usize::MAX))
+        .find(|galley| galley.size().y <= body.height())
+        .unwrap_or_else(|| {
+            let height = ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(11.0)));
+            layout(11.0, (body.height() / height).floor().max(1.0) as usize)
+        });
+    painter.galley(body.center() - galley.rect.center().to_vec2(), galley, TEXT);
     response.on_hover_text(text)
 }
 
@@ -576,7 +907,7 @@ fn paint_lines(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32, max_r
     painter.galley(rect.min, galley, color);
 }
 
-fn item_kind(item: &Item) -> &'static str {
+pub(super) fn item_kind(item: &Item) -> &'static str {
     if item.original.is_some() {
         return "Song";
     }

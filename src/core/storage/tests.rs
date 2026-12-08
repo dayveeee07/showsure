@@ -30,6 +30,27 @@ fn song() -> Item {
 }
 
 #[test]
+fn remembers_the_open_playlist_and_retains_unplaced_library_items() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    assert!(store.last_opened_playlist().unwrap().is_none());
+    let mut first = Presentation::new("Sunday");
+    first.items.push(song());
+    store.save(&mut first).unwrap();
+    let mut second = Presentation::new("Midweek");
+    store.save(&mut second).unwrap();
+    store.remember_opened_playlist(&first.id).unwrap();
+    assert_eq!(store.recent().unwrap()[0].id, second.id);
+
+    let mut edited = store.open(&first.id).unwrap();
+    let original = edited.items.remove(0);
+    store.save(&mut edited).unwrap();
+    let reopened = directory.store();
+    assert_eq!(reopened.last_opened_playlist().unwrap(), Some(first.id));
+    assert_eq!(reopened.library().unwrap()[0].cues, original.cues);
+}
+
+#[test]
 fn starts_fresh_and_saves_mixed_content_without_touching_v1() {
     let directory = TestDirectory::new();
     let legacy = directory.0.join("presentations");

@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -123,8 +124,13 @@ pub(super) struct ObsServer {
 
 impl ObsServer {
     pub(super) fn start(port: u16) -> Result<Self, String> {
-        let host = "127.0.0.1";
-        let server = Server::http((host, port)).map_err(|error| error.to_string())?;
+        Self::from_listener(
+            TcpListener::bind(("127.0.0.1", port)).map_err(|error| error.to_string())?,
+        )
+    }
+
+    pub(super) fn from_listener(listener: TcpListener) -> Result<Self, String> {
+        let server = Server::from_listener(listener, None).map_err(|error| error.to_string())?;
         let port = server
             .server_addr()
             .to_ip()
@@ -134,7 +140,7 @@ impl ObsServer {
         let running = Arc::new(AtomicBool::new(true));
         let source = Arc::clone(&snapshot);
         let enabled = Arc::clone(&running);
-        let authority = format!("{host}:{port}");
+        let authority = format!("127.0.0.1:{port}");
         let thread = thread::Builder::new()
             .name("showsure-obs".to_owned())
             .spawn(move || {

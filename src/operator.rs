@@ -1,4 +1,6 @@
 mod dialogs;
+mod navigation;
+mod setup;
 mod theme;
 mod workspace;
 
@@ -6,23 +8,31 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use eframe::egui::{
-    self, Align, Align2, Button, Color32, Context, FontId, Key, Label, Layout as UiLayout, Pos2,
-    Rect, RichText, ScrollArea, Sense, Stroke, TextStyle, Ui, Vec2,
+    self, Align, Align2, Color32, Context, FontId, Key, Pos2, Rect, Sense, Stroke, TextStyle, Ui,
+    Vec2,
 };
 
-use crate::core::{Content, Cue, Item, Layout, Presentation, Room, Session, Store};
+use crate::core::{Content, Cue, Item, Presentation, Room, Session, Store};
 use crate::outputs::{self, Monitor, Outputs};
 
-use self::dialogs::{Dialog, ItemEditor, NewPresentation, SongEditor};
-use self::theme::{
-    ACCENT, ATTENTION, BACKGROUND, DIVIDER, INSET, MUTED, PANEL, RAIL, TEXT, card, panel, primary,
-    secondary,
-};
+use self::dialogs::{Dialog, ScriptureEditor};
+use self::navigation::{LibraryFilter, Workspace};
+use self::theme::{ACCENT, INSET, MUTED, PANEL, TEXT};
 
 pub struct Operator {
     store: Option<Store>,
     presentation: Option<Presentation>,
     recent: Vec<Presentation>,
+    library: Vec<Item>,
+    workspace: Workspace,
+    library_tab: bool,
+    library_filter: LibraryFilter,
+    library_search: String,
+    drawer: Option<ScriptureEditor>,
+    show_monitors: bool,
+    setup_page: setup::SetupPage,
+    room_draft: Room,
+    room_error: Option<String>,
     session: Session,
     room: Room,
     outputs: Outputs,
@@ -30,7 +40,6 @@ pub struct Operator {
     dialog: Option<Dialog>,
     quick: Option<(Item, usize)>,
     dirty_presentation: bool,
-    dirty_room: bool,
     error: Option<String>,
     preview_image: CueImage,
     live_image: CueImage,
@@ -46,14 +55,23 @@ impl Operator {
             store: None,
             presentation: None,
             recent: Vec::new(),
+            library: Vec::new(),
+            workspace: Workspace::Show,
+            library_tab: false,
+            library_filter: LibraryFilter::All,
+            library_search: String::new(),
+            drawer: None,
+            show_monitors: true,
+            setup_page: setup::SetupPage::Outputs,
+            room_draft: Room::default(),
+            room_error: None,
             session: Session::default(),
             room: Room::default(),
-            outputs: Outputs::new(),
+            outputs: Outputs::new(cc),
             monitors: outputs::monitors(),
             dialog: None,
             quick: None,
             dirty_presentation: false,
-            dirty_room: false,
             error: None,
             preview_image: CueImage::default(),
             live_image: CueImage::default(),
@@ -67,8 +85,17 @@ impl Operator {
                     Ok(room) => operator.room = room,
                     Err(error) => operator.error = Some(format!("Could not load room: {error}")),
                 }
+                let last_opened = store.last_opened_playlist().ok().flatten();
                 operator.store = Some(store);
                 operator.refresh_recent();
+                operator.room_draft = operator.room.clone();
+                if let Some(presentation) = last_opened
+                    .and_then(|id| operator.recent.iter().find(|playlist| playlist.id == id))
+                    .or_else(|| operator.recent.first())
+                    .cloned()
+                {
+                    operator.open(presentation);
+                }
             }
             Err(error) => operator.error = Some(format!("Could not open local storage: {error}")),
         }
@@ -81,6 +108,12 @@ impl Operator {
                 Ok(recent) => self.recent = recent,
                 Err(error) => {
                     self.error = Some(format!("Could not read recent presentations: {error}"));
+                }
+            }
+            match store.library() {
+                Ok(library) => self.library = library,
+                Err(error) => {
+                    self.error = Some(format!("Could not read the library: {error}"));
                 }
             }
         }
@@ -111,32 +144,29 @@ impl Operator {
         }
     }
 
-    fn save_room(&mut self) {
-        let Some(store) = &self.store else {
-            self.error = Some("Local storage is unavailable.".to_owned());
-            return;
-        };
-        match store.save_room(&self.room) {
-            Ok(()) => {
-                self.error = None;
-                self.dirty_room = false;
-            }
-            Err(error) => self.error = Some(format!("Could not save room: {error}")),
-        }
-    }
-
     fn open_recent(&mut self, id: &str) {
         if !self.save_presentation() {
             return;
         }
         if let Some(store) = &self.store {
             match store.open(id) {
-                Ok(presentation) => self.open(presentation),
+                Ok(presentation) => {
+                    self.remember_playlist(&presentation.id);
+                    self.open(presentation);
+                }
                 Err(error) => {
                     self.error = Some(format!("Could not open presentation: {error}"));
                     self.refresh_recent();
                 }
             }
+        }
+    }
+
+    fn remember_playlist(&mut self, id: &str) {
+        if let Some(store) = &self.store
+            && let Err(error) = store.remember_opened_playlist(id)
+        {
+            self.error = Some(format!("Could not remember the current playlist: {error}"));
         }
     }
 
@@ -227,7 +257,11 @@ impl Operator {
         };
         if target < presentation.items.len() {
             presentation.items.swap(index, target);
-            let cue = self.session.selected.map_or(0, |(_, cue)| cue);
+            let cue = self
+                .session
+                .selected
+                .filter(|(item, _)| *item == index)
+                .map_or(0, |(_, cue)| cue);
             self.select(target, cue);
             self.dirty_presentation = true;
             self.save_presentation();
@@ -277,6 +311,23 @@ impl Operator {
         if self.dialog.is_some() || egui::Popup::is_any_open(ctx) {
             return;
         }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
+            self.open_scripture_drawer();
+            return;
+        }
+        if self.drawer.is_some()
+            && self.workspace == Workspace::Show
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.drawer = None;
+            return;
+        }
+        if ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+        {
+            return;
+        }
         ctx.input_mut(|input| {
             let none = egui::Modifiers::NONE;
             let publish = input.events.iter().any(|event| {
@@ -293,320 +344,19 @@ impl Operator {
             if publish && input.consume_key(none, Key::F5) && self.session.preview.is_some() {
                 self.session.publish();
             }
-            if input.consume_key(none, Key::F6) {
-                self.dialog = Some(Dialog::scripture(true));
-            }
             if input.consume_key(none, Key::PageUp) {
                 self.session.step_live(-1);
             }
             if input.consume_key(none, Key::PageDown) {
                 self.session.step_live(1);
             }
-            if input.consume_key(none, Key::ArrowUp) {
+            if self.workspace != Workspace::Setup && input.consume_key(none, Key::ArrowUp) {
                 self.step_preview(-1);
             }
-            if input.consume_key(none, Key::ArrowDown) {
+            if self.workspace != Workspace::Setup && input.consume_key(none, Key::ArrowDown) {
                 self.step_preview(1);
             }
         });
-    }
-
-    fn titlebar(&mut self, ctx: &Context) {
-        egui::TopBottomPanel::top("show-sure-header")
-            .frame(panel(PANEL, 11))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 9.0;
-                    ui.label(RichText::new("ShowSure").size(22.0).strong());
-                    if let Some(presentation) = &self.presentation {
-                        ui.separator();
-                        let title = RichText::new(&presentation.title).size(16.0).strong();
-                        ui.add_sized(
-                            [ui.available_width().min(228.0), 30.0],
-                            Label::new(title).truncate(),
-                        )
-                        .on_hover_text(&presentation.title);
-                    }
-                    ui.add_space(6.0);
-                    if let Some(presentation) = &self.presentation {
-                        if ui.button("New Presentation").clicked() {
-                            self.dialog = Some(Dialog::Presentation(NewPresentation::empty()));
-                        }
-                        let mut open = None;
-                        ui.menu_button("Open Recent", |ui| {
-                            if self.recent.is_empty() {
-                                secondary(ui, "No saved presentations");
-                            }
-                            ScrollArea::vertical()
-                                .id_salt("toolbar-recent")
-                                .max_height(290.0)
-                                .show(ui, |ui| {
-                                    for recent in &self.recent {
-                                        if ui.button(&recent.title).clicked() {
-                                            open = Some(recent.id.clone());
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                        });
-                        if ui.button("Duplicate Presentation").clicked() {
-                            self.dialog = Some(Dialog::Presentation(NewPresentation::duplicate(
-                                presentation,
-                            )));
-                        }
-                        if let Some(id) = open {
-                            self.open_recent(&id);
-                        }
-                        ui.add_space(6.0);
-                    }
-                    ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Outputs").clicked() {
-                            self.monitors = outputs::monitors();
-                            self.dialog = Some(Dialog::Outputs);
-                        }
-                    });
-                });
-            });
-    }
-
-    fn live_controls(&mut self, ctx: &Context) {
-        egui::TopBottomPanel::bottom("show-sure-controls")
-            .frame(panel(PANEL, 10))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let live_available =
-                        self.session.live.is_some() || self.session.live_overlay.is_some();
-                    let rehearse = self.session.rehearsal;
-                    if ui
-                        .add_enabled(live_available && !rehearse, Button::new("Blank outputs"))
-                        .on_hover_text("Blank the live outputs")
-                        .clicked()
-                    {
-                        self.session.blank();
-                    }
-                    if ui.selectable_label(rehearse, "Rehearse").clicked() {
-                        self.session.rehearsal = !rehearse;
-                    }
-                    if self.session.rehearsal {
-                        ui.label(RichText::new("Rehearsal · Preview only").color(ATTENTION));
-                    }
-                    ui.separator();
-                    if ui
-                        .button("Quick Scripture")
-                        .on_hover_text("Look up a verse and stage it in Preview (F6)")
-                        .clicked()
-                    {
-                        self.dialog = Some(Dialog::scripture(true));
-                    }
-                    if self.session.live_overlay.is_some()
-                        && ui
-                            .add_enabled(!self.session.rehearsal, Button::new("Clear overlay"))
-                            .on_hover_text("Remove the live overlay and keep the current cue")
-                            .clicked()
-                    {
-                        self.session.clear_overlay();
-                    }
-                    if ui
-                        .add_enabled(
-                            !self.session.rehearsal && self.outputs.obs_url().is_some(),
-                            Button::new(if self.session.obs_clear {
-                                "Restore OBS"
-                            } else {
-                                "Clear OBS"
-                            }),
-                        )
-                        .on_hover_text("Controls the OBS Browser Source only")
-                        .clicked()
-                    {
-                        if self.session.obs_clear {
-                            self.session.restore_obs();
-                        } else {
-                            self.session.clear_obs();
-                        }
-                    }
-                    if self.presentation.is_some() {
-                        ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                            if self.dirty_presentation {
-                                ui.label(RichText::new("Unsaved presentation").color(ATTENTION));
-                                if ui.button("Retry autosave").clicked() {
-                                    self.save_presentation();
-                                }
-                            } else {
-                                secondary(ui, "Saved locally");
-                            }
-                        });
-                    }
-                });
-                if let Some(error) = &self.error {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(error).color(ATTENTION));
-                    });
-                }
-            });
-    }
-
-    fn start(&mut self, ui: &mut Ui) {
-        ui.add_space(45.0);
-        let width = ui.available_width().min(552.0);
-        let left_margin = ((ui.available_width() - width) / 2.0 - 8.0).max(0.0);
-        ui.horizontal(|ui| {
-            ui.add_space(left_margin);
-            card(PANEL, DIVIDER, 20).show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((width - 42.0).max(200.0));
-                    ui.heading("Presentations");
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if primary(ui, "New Presentation", true).clicked() {
-                            self.dialog = Some(Dialog::Presentation(NewPresentation::empty()));
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.recent.is_empty(),
-                                Button::new("Duplicate Presentation"),
-                            )
-                            .clicked()
-                            && let Some(source) = self.recent.first()
-                        {
-                            self.dialog =
-                                Some(Dialog::Presentation(NewPresentation::duplicate(source)));
-                        }
-                    });
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("Open Recent").strong());
-                    if self.recent.is_empty() {
-                        secondary(ui, "No saved presentations");
-                    } else {
-                        let mut open = None;
-                        ScrollArea::vertical()
-                            .id_salt("startup-recent")
-                            .max_height((ui.available_height() - 60.0).clamp(76.0, 300.0))
-                            .show(ui, |ui| {
-                                for presentation in &self.recent {
-                                    if ui
-                                        .add_sized(
-                                            [ui.available_width(), 36.0],
-                                            Button::new(&presentation.title).truncate(),
-                                        )
-                                        .on_hover_text(&presentation.title)
-                                        .clicked()
-                                    {
-                                        open = Some(presentation.id.clone());
-                                    }
-                                }
-                            });
-                        if let Some(id) = open {
-                            self.open_recent(&id);
-                        }
-                    }
-                });
-            });
-        });
-    }
-
-    fn prep_toolbar(&mut self, ctx: &Context) {
-        egui::TopBottomPanel::top("service-toolbar")
-            .frame(panel(RAIL, 8))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("+ Add Song").clicked() {
-                        self.dialog = Some(Dialog::Song(SongEditor::default()));
-                    }
-                    if ui.button("Scripture").clicked() {
-                        self.dialog = Some(Dialog::scripture(false));
-                    }
-                    if ui.button("Add Media").clicked() {
-                        self.add_media();
-                    }
-                    ui.menu_button("More", |ui| {
-                        for (label, editor) in [
-                            ("Announcement", ItemEditor::Announcement),
-                            ("Speaker name", ItemEditor::Speaker),
-                            ("Countdown", ItemEditor::Countdown),
-                            ("Text slide", ItemEditor::Text),
-                        ] {
-                            if ui.button(label).clicked() {
-                                self.dialog = Some(Dialog::item(editor));
-                                ui.close();
-                            }
-                        }
-                        if ui.button("Blank cue").clicked() {
-                            self.add_item(Item::single("Blank", Content::Blank));
-                            ui.close();
-                        }
-                    });
-                });
-            });
-    }
-
-    fn service_order(&mut self, ctx: &Context) {
-        let width = (ctx.content_rect().width() * 0.175).clamp(182.0, 320.0);
-        egui::SidePanel::left("service-order")
-            .resizable(false)
-            .exact_width(width)
-            .frame(theme::rail().outer_margin(egui::Margin::symmetric(6, 3)))
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Service order").size(18.0).strong());
-                ui.separator();
-                let Some(presentation) = &self.presentation else {
-                    return;
-                };
-                let mut selection = None;
-                let count = presentation.items.len();
-                let selected = self.session.selected.map(|(index, _)| index);
-                let live = self
-                    .session
-                    .live_selection(presentation)
-                    .map(|(index, _)| index);
-                if count == 0 {
-                    secondary(ui, "Add a song, Scripture or media to start.");
-                }
-                ScrollArea::vertical()
-                    .id_salt("service-items")
-                    .max_height((ui.available_height() - 74.0).max(40.0))
-                    .show(ui, |ui| {
-                        for (index, item) in presentation.items.iter().enumerate() {
-                            if workspace::service_row(
-                                ui,
-                                index,
-                                item,
-                                selected == Some(index),
-                                live == Some(index),
-                            )
-                            .clicked()
-                            {
-                                selection = Some(index);
-                            }
-                        }
-                    });
-                if let Some(index) = selection {
-                    self.select(index, 0);
-                }
-                if let Some((index, _)) = self.session.selected {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(index > 0, Button::new("Move up")).clicked() {
-                            self.move_item(index, -1);
-                        }
-                        if ui
-                            .add_enabled(index + 1 < count, Button::new("Move down"))
-                            .clicked()
-                        {
-                            self.move_item(index, 1);
-                        }
-                        if let Some(presentation) = &self.presentation
-                            && let Some(item) = presentation.items.get(index)
-                            && item.original.is_some()
-                            && ui.button("Edit lyrics").clicked()
-                        {
-                            self.dialog = Some(Dialog::Song(SongEditor::edit(index, item)));
-                        }
-                        if ui.button("Remove").clicked() {
-                            self.dialog = Some(Dialog::Remove(index));
-                        }
-                    });
-                }
-            });
     }
 
     fn add_media(&mut self) {
@@ -665,27 +415,14 @@ impl eframe::App for Operator {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.keyboard(ctx);
-        self.titlebar(ctx);
-        if self.presentation.is_some() {
-            self.prep_toolbar(ctx);
+        self.navigation(ctx);
+        self.save_status(ctx);
+        let countdown = self.countdown_remaining(ctx);
+        match self.workspace {
+            Workspace::Show => self.show_workspace(ctx, countdown),
+            Workspace::Edit => self.edit_workspace(ctx),
+            Workspace::Setup => self.setup_workspace(ctx),
         }
-        self.live_controls(ctx);
-        if self.presentation.is_some() {
-            self.service_order(ctx);
-        }
-        let workspace_open = self.presentation.is_some() || self.session.preview.is_some();
-        if workspace_open {
-            self.monitor_rail(ctx);
-        }
-        egui::CentralPanel::default()
-            .frame(panel(BACKGROUND, 14))
-            .show(ctx, |ui| {
-                if workspace_open {
-                    self.cue_workspace(ui);
-                } else {
-                    self.start(ui);
-                }
-            });
         self.show_dialog(ctx);
         self.outputs.update(ctx, &self.room, &self.session);
     }
@@ -735,45 +472,12 @@ fn cue_excerpt(cue: &Cue) -> &str {
     }
 }
 
-fn cue_card(
-    ui: &mut Ui,
-    label: &str,
-    accent: Color32,
-    cue: Option<&Cue>,
-    overlay: Option<&Cue>,
-    image: &mut CueImage,
-    size: CueCardSize<'_>,
-) {
-    let full_width = ui.available_width();
-    card(PANEL, DIVIDER, 10).show(ui, |ui| {
-        ui.set_width((full_width - 22.0).max(90.0));
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).color(accent).size(16.0).strong());
-            if let Some(detail) = size
-                .detail
-                .or_else(|| cue.map(|value| value.label.as_str()))
-            {
-                ui.with_layout(UiLayout::right_to_left(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(detail).color(MUTED)).truncate())
-                        .on_hover_text(detail);
-                });
-            }
-        });
-        let empty = if label.starts_with("Preview") {
-            "Select a cue"
-        } else {
-            "No cue live"
-        };
-        cue_surface(ui, cue, overlay, image, size, empty);
-    });
-}
-
 fn cue_surface(
     ui: &mut Ui,
     cue: Option<&Cue>,
     overlay: Option<&Cue>,
     image: &mut CueImage,
-    size: CueCardSize<'_>,
+    size: CueSurfaceSize,
     empty: &str,
 ) {
     let (rect, response) =
@@ -866,84 +570,9 @@ fn cue_surface(
     }
 }
 
-struct CueCardSize<'a> {
+struct CueSurfaceSize {
     height: f32,
     countdown: Option<u32>,
-    detail: Option<&'a str>,
-}
-
-fn output_thumbnail(
-    ui: &mut Ui,
-    cue: Option<&Cue>,
-    overlay: Option<&Cue>,
-    layout: Layout,
-    transparent: bool,
-) {
-    let size = Vec2::new(ui.available_width().min(280.0), 78.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, INSET);
-    if transparent {
-        let cell = 12.0;
-        let rows = (rect.height() / cell).ceil() as usize;
-        let cols = (rect.width() / cell).ceil() as usize;
-        for row in 0..rows {
-            for col in (row % 2..cols).step_by(2) {
-                let min = rect.min + Vec2::new(col as f32, row as f32) * cell;
-                painter.rect_filled(
-                    Rect::from_min_size(min, Vec2::splat(cell)).intersect(rect),
-                    0.0,
-                    PANEL,
-                );
-            }
-        }
-    }
-    let overlay_space = if overlay.is_some() { 18.0 } else { 0.0 };
-    if let Some(cue) = cue {
-        let sample = cue_excerpt(cue);
-        if !sample.is_empty() {
-            let text_bottom = rect.bottom() - overlay_space - 6.0;
-            let text_height = match layout {
-                Layout::Fullscreen => rect.height() - overlay_space - 12.0,
-                Layout::LowerThird => 27.0,
-            };
-            let block = Rect::from_min_max(
-                Pos2::new(rect.left() + 7.0, text_bottom - text_height),
-                Pos2::new(rect.right() - 7.0, text_bottom),
-            );
-            if layout == Layout::LowerThird {
-                painter.rect_filled(block, 3.0, INSET);
-            }
-            let text = painter.layout(
-                sample.to_owned(),
-                FontId::proportional(12.0),
-                TEXT,
-                block.width() - 10.0,
-            );
-            ui.painter_at(block).galley(
-                Pos2::new(
-                    block.center().x - text.size().x / 2.0,
-                    (block.center().y - text.size().y / 2.0).max(block.top() + 2.0),
-                ),
-                text,
-                TEXT,
-            );
-        }
-    }
-    if let Some(overlay) = overlay {
-        let band = Rect::from_min_max(
-            Pos2::new(rect.left() + 7.0, rect.bottom() - overlay_space - 3.0),
-            Pos2::new(rect.right() - 7.0, rect.bottom() - 3.0),
-        );
-        painter.rect_filled(band, 3.0, Color32::from_rgb(22, 47, 79));
-        ui.painter_at(band).text(
-            band.left_center() + Vec2::new(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            cue_excerpt(overlay),
-            FontId::proportional(11.0),
-            TEXT,
-        );
-    }
 }
 
 fn paint_cue_text(ui: &Ui, rect: Rect, body: String, reference: Option<String>, has_cue: bool) {
@@ -986,3 +615,6 @@ fn paint_cue_text(ui: &Ui, rect: Rect, body: String, reference: Option<String>, 
         );
     }
 }
+
+#[cfg(test)]
+mod desktop_tests;

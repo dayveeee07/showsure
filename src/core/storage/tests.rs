@@ -30,6 +30,30 @@ fn song() -> Item {
 }
 
 #[test]
+fn numbers_saved_unnamed_song_slides_without_changing_sections() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let lyrics =
+        "First line\nSecond line\nThird line\nFourth line\nFifth line\n\n[Chorus]\nWe sing";
+    let mut playlist = Presentation::new("Sunday");
+    playlist.items.push(Item::song("Song", lyrics));
+    store.save(&mut playlist).unwrap();
+    let reopened = store.open(&playlist.id).unwrap();
+    let song = &reopened.items[0];
+
+    assert_eq!(song.cues, playlist.items[0].cues);
+    assert_eq!(song.original.as_deref(), Some(lyrics));
+    assert_eq!(song.slide_label(0), "Slide 1");
+    assert_eq!(song.slide_label(1), "Slide 2");
+    assert_eq!(song.slide_label(2), "Chorus");
+
+    let mut session = crate::core::Session::default();
+    session.select(&reopened, 0, 0);
+    session.publish();
+    assert_eq!(session.live_neighbor(1).unwrap().slide_label, "Slide 2");
+}
+
+#[test]
 fn remembers_the_open_playlist_and_retains_unplaced_library_items() {
     let directory = TestDirectory::new();
     let store = directory.store();

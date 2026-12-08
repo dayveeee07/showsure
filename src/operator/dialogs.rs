@@ -271,8 +271,9 @@ impl Operator {
                         if draft.parsed.cues.is_empty() {
                             secondary(ui, "Song sections will appear here as you paste.");
                         }
-                        for cue in &draft.parsed.cues {
-                            ui.label(RichText::new(&cue.label).color(ACCENT).strong());
+                        for (index, cue) in draft.parsed.cues.iter().enumerate() {
+                            let label = draft.parsed.slide_label(index);
+                            ui.label(RichText::new(label.as_ref()).color(ACCENT).strong());
                             if let Content::Text { text, .. } = &cue.content {
                                 ui.label(text);
                             }

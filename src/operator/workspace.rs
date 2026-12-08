@@ -80,7 +80,7 @@ impl Operator {
                 .on_hover_text(&item.title);
         });
         ui.horizontal(|ui| {
-            secondary(ui, format!("{} · {}", item_kind(item), count_cues(item)));
+            secondary(ui, format!("{} · {}", item_kind(item), count_slides(item)));
             if item.cues.len() > 1 {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.selectable_value(&mut self.cue_density, CueDensity::Compact, "Compact");
@@ -123,9 +123,12 @@ impl Operator {
             data.insert_temp(focus_key, selection);
             previous != Some(selection)
         });
+        let labels: Vec<_> = (0..item.cues.len())
+            .map(|index| item.slide_label(index))
+            .collect();
         let mut label_counts = HashMap::new();
-        for cue in &item.cues {
-            *label_counts.entry(cue.label.as_str()).or_insert(0) += 1;
+        for label in &labels {
+            *label_counts.entry(label.as_ref()).or_insert(0) += 1;
         }
         let mut occurrences = HashMap::new();
         let mut chosen = None;
@@ -137,14 +140,14 @@ impl Operator {
                     ui.horizontal(|ui| {
                         for (column, cue) in cues.iter().enumerate() {
                             let index = row * columns + column;
-                            let label = cue.label.as_str();
+                            let label = labels[index].as_ref();
                             let count = label_counts[label];
                             let title = if count > 1 {
                                 let occurrence = occurrences.entry(label).or_insert(0);
                                 *occurrence += 1;
                                 format!("{label} · {occurrence}/{count}")
                             } else {
-                                cue.label.clone()
+                                label.to_owned()
                             };
                             let response = cue_tile(
                                 ui,
@@ -323,8 +326,12 @@ impl Operator {
                     .color(ACCENT),
             );
             if let Some(cue) = &self.session.preview {
-                ui.add(Label::new(RichText::new(&cue.label).small().color(MUTED)).truncate())
-                    .on_hover_text(&cue.label);
+                let title = self
+                    .editable_item()
+                    .map(|(item, _, index)| item.slide_label(index))
+                    .unwrap_or_else(|| cue.label.as_str().into());
+                ui.add(Label::new(RichText::new(title.as_ref()).small().color(MUTED)).truncate())
+                    .on_hover_text(title.as_ref());
             }
         });
         let height = height.min(ui.available_width() * 9.0 / 16.0);
@@ -343,10 +350,10 @@ impl Operator {
             glyph(ui, Icon::Play, 16.0, MUTED);
             ui.label(RichText::new("Up next").font(theme::medium(12.0)));
             if let Some(next) = self.session.live_neighbor(1) {
-                let title = if next.item_title == next.cue.label {
+                let title = if next.item_title == next.slide_label {
                     next.item_title.clone()
                 } else {
-                    format!("{} · {}", next.item_title, next.cue.label)
+                    format!("{} · {}", next.item_title, next.slide_label)
                 };
                 ui.add(Label::new(RichText::new(&title).small().color(MUTED)).truncate())
                     .on_hover_text(title);
@@ -516,7 +523,9 @@ impl Operator {
         };
         let title = item.title.clone();
         let cue = item.cues[selected].clone();
-        let labels: Vec<_> = item.cues.iter().map(|cue| cue.label.clone()).collect();
+        let labels: Vec<_> = (0..item.cues.len())
+            .map(|index| numbered_slide_title(index, &item.slide_label(index)))
+            .collect();
         ui.horizontal(|ui| {
             glyph(ui, item_icon(item), 24.0, ACCENT);
             ui.add(Label::new(RichText::new(title).font(theme::semibold(20.0))).truncate());
@@ -535,10 +544,10 @@ impl Operator {
         if labels.len() > 1 {
             let mut choice = selected;
             egui::ComboBox::from_id_salt("edit-slide")
-                .selected_text(format!("{}  {}", selected + 1, labels[selected]))
+                .selected_text(&labels[selected])
                 .show_ui(ui, |ui| {
                     for (index, label) in labels.iter().enumerate() {
-                        ui.selectable_value(&mut choice, index, format!("{}  {label}", index + 1));
+                        ui.selectable_value(&mut choice, index, label);
                     }
                 });
             if choice != selected {
@@ -560,10 +569,10 @@ impl Operator {
             return;
         };
         let cue = item.cues[selected].clone();
-        ui.label(RichText::new(&cue.label).font(theme::semibold(14.0)));
+        ui.label(RichText::new(item.slide_label(selected).as_ref()).font(theme::semibold(14.0)));
         secondary(ui, item_kind(item));
         if item.original.is_some() {
-            secondary(ui, count_cues(item));
+            secondary(ui, count_slides(item));
             if icon_button(ui, Icon::Edit, "Edit lyrics", false, true).clicked() {
                 self.dialog = Some(Dialog::Song(SongEditor::edit(index, item)));
             }
@@ -786,7 +795,7 @@ pub(super) fn service_row(
     let status = if live {
         "Live".to_owned()
     } else {
-        count_cues(item)
+        count_slides(item)
     };
     let detail = format!("{}  ·  {status}", item_kind(item));
     let line = Rect::from_min_size(Pos2::new(left, rect.top() + 24.0), Vec2::new(width, 17.0));
@@ -815,7 +824,7 @@ fn cue_tile(
         Content::Text { text, .. } | Content::Overlay { text, .. } => text.as_str(),
         _ => cue_excerpt(cue),
     };
-    let label = format!("Cue {} · {title}", index + 1);
+    let label = numbered_slide_title(index, title);
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, staged, &label));
     let painter = ui.painter_at(rect);
@@ -861,7 +870,7 @@ fn cue_tile(
     paint_lines(
         ui,
         heading,
-        &format!("{}   {title}", index + 1),
+        &label,
         13.0,
         if staged { ACCENT } else { section_color },
         1,
@@ -934,11 +943,20 @@ fn item_icon(item: &Item) -> Icon {
     }
 }
 
-fn count_cues(item: &Item) -> String {
+fn numbered_slide_title(index: usize, title: &str) -> String {
+    let number = index + 1;
+    if title == format!("Slide {number}") {
+        title.to_owned()
+    } else {
+        format!("{number}   {title}")
+    }
+}
+
+fn count_slides(item: &Item) -> String {
     let count = item.cues.len();
     if count == 1 {
-        "1 cue".to_owned()
+        "1 slide".to_owned()
     } else {
-        format!("{count} cues")
+        format!("{count} slides")
     }
 }

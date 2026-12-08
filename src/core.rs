@@ -3,6 +3,7 @@ mod model;
 mod seeds;
 mod storage;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,6 +55,16 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn slide_label(&self, index: usize) -> Cow<'_, str> {
+        let label = self.cues[index].label.as_str();
+        // The lyric parser's stanza labels also identify sections during a reparse.
+        if self.original.is_some() && (label == "Stanza" || label.starts_with("Stanza ")) {
+            Cow::Owned(format!("Slide {}", index + 1))
+        } else {
+            Cow::Borrowed(label)
+        }
+    }
+
     pub fn single(title: impl Into<String>, content: Content) -> Self {
         let title = title.into();
         let cue = Cue::new(title.clone(), content);
@@ -214,6 +225,7 @@ struct ServiceOrder {
 #[derive(Clone)]
 pub struct PlannedCue {
     pub item_title: String,
+    pub slide_label: String,
     pub cue: Cue,
     occurrence_id: OccurrenceId,
 }
@@ -241,11 +253,17 @@ impl Session {
                 .items
                 .iter()
                 .flat_map(|entry| {
-                    entry.cues.iter().cloned().map(|cue| PlannedCue {
-                        item_title: entry.title.clone(),
-                        cue,
-                        occurrence_id: entry.occurrence_id.clone(),
-                    })
+                    entry
+                        .cues
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(index, cue)| PlannedCue {
+                            item_title: entry.title.clone(),
+                            slide_label: entry.slide_label(index).into_owned(),
+                            cue,
+                            occurrence_id: entry.occurrence_id.clone(),
+                        })
                 })
                 .collect(),
             position,

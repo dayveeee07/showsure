@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use model::ImageFit;
 use model::{LibraryItemId, OccurrenceId, SlideId};
 pub use storage::Store;
 
@@ -59,7 +60,7 @@ impl Item {
         let label = self.cues[index].label.as_str();
         // The lyric parser's stanza labels also identify sections during a reparse.
         if self.original.is_some() && (label == "Stanza" || label.starts_with("Stanza ")) {
-            Cow::Owned(format!("Slide {}", index + 1))
+            Cow::Owned((index + 1).to_string())
         } else {
             Cow::Borrowed(label)
         }
@@ -96,14 +97,16 @@ impl Item {
             previous
                 .entry(cue.label.as_str())
                 .or_default()
-                .push_back(cue.id.clone());
+                .push_back(cue);
         }
         for cue in &mut edited.cues {
-            if let Some(id) = previous
+            if let Some(prior) = previous
                 .get_mut(cue.label.as_str())
                 .and_then(VecDeque::pop_front)
             {
-                cue.id = id;
+                cue.id.clone_from(&prior.id);
+                cue.canvas = prior.canvas;
+                cue.backgrounds.clone_from(&prior.backgrounds);
             }
         }
         edited.library_id = self.library_id.clone();
@@ -138,6 +141,18 @@ pub struct Cue {
     id: SlideId,
     pub label: String,
     pub content: Content,
+    pub canvas: model::Canvas,
+    pub backgrounds: Vec<SlideBackground>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SlideBackground {
+    Color([u8; 4]),
+    Image {
+        path: PathBuf,
+        fit: ImageFit,
+        opacity: u8,
+    },
 }
 
 impl Cue {
@@ -146,6 +161,8 @@ impl Cue {
             id: SlideId::new(unique_id()),
             label: label.into(),
             content,
+            canvas: seeds::DESIGN_CANVAS,
+            backgrounds: Vec::new(),
         }
     }
 }

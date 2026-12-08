@@ -1,13 +1,12 @@
-use std::collections::HashSet;
-
 use eframe::egui::{
     self, Button, Context, DragValue, Id, Key, Modal, RichText, ScrollArea, TextEdit, Ui,
 };
 
 use crate::core::{Content, Item, Presentation};
+use crate::hymnal::{self, Catalog};
 use crate::scripture;
 
-use super::theme::{ACCENT, ATTENTION, DIVIDER, INSET, PANEL, card, primary, secondary};
+use super::theme::{ATTENTION, DIVIDER, PANEL, card, primary, secondary};
 use super::{Operator, cue_excerpt};
 
 pub(super) enum Dialog {
@@ -63,10 +62,27 @@ impl NewPresentation {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SongMode {
+    #[default]
+    Paste,
+    Search,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SongSource {
+    #[default]
+    Saved,
+    Online,
+}
+
 pub(super) struct SongEditor {
     title: String,
     original: String,
     parsed: Item,
+    mode: SongMode,
+    source: SongSource,
+    query: String,
     edit_index: Option<usize>,
     focus: bool,
 }
@@ -77,6 +93,9 @@ impl Default for SongEditor {
             title: String::new(),
             original: String::new(),
             parsed: Item::song("", ""),
+            mode: SongMode::Paste,
+            source: SongSource::Saved,
+            query: String::new(),
             edit_index: None,
             focus: true,
         }
@@ -89,6 +108,9 @@ impl SongEditor {
             title: item.title.clone(),
             original: item.original.clone().unwrap_or_default(),
             parsed: item.clone(),
+            mode: SongMode::Paste,
+            source: SongSource::Saved,
+            query: String::new(),
             edit_index: Some(index),
             focus: true,
         }
@@ -137,7 +159,7 @@ impl Operator {
         };
         let (id, width): (&str, f32) = match &dialog {
             Dialog::Presentation(_) => ("presentation-editor", 365.0),
-            Dialog::Song(_) => ("song-editor", 658.0),
+            Dialog::Song(_) => ("song-editor", 568.0),
             Dialog::Scripture(_) => ("scripture-editor", 515.0),
             Dialog::Item(_) => ("item-editor", 425.0),
             Dialog::Remove(_) => ("remove-item", 365.0),
@@ -202,100 +224,67 @@ impl Operator {
         let editing = draft.edit_index.is_some();
         ui.heading(if editing { "Edit lyrics" } else { "Add Song" });
         if editing {
-            secondary(ui, "Save edits to this playlist item.");
+            secondary(ui, "Edits apply to this playlist item.");
         } else {
-            ui.menu_button("Use a saved song", |ui| {
-                let mut seen = HashSet::new();
-                let mut selection = None;
-                ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
-                    for item in &self.library {
-                        if let Some(original) = &item.original
-                            && seen.insert((&item.title, original))
-                            && ui.button(&item.title).clicked()
-                        {
-                            selection = Some(item);
-                        }
-                    }
-                });
-                if seen.is_empty() {
-                    secondary(ui, "Songs from saved presentations will appear here.");
-                }
-                if let Some(item) = selection {
-                    draft.title.clone_from(&item.title);
-                    draft.original = item.original.clone().unwrap_or_default();
-                    draft.parsed = item.clone();
-                    ui.close();
-                }
+            let previous = draft.mode;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut draft.mode, SongMode::Paste, "Paste lyrics");
+                let _search =
+                    ui.selectable_value(&mut draft.mode, SongMode::Search, "Search songs");
+                #[cfg(test)]
+                super::desktop_tests::record_target(&_search, "search-songs");
             });
-        }
-        let mut changed = false;
-        ui.columns(2, |columns| {
-            let input = &mut columns[0];
-            input.label("Song title");
-            changed |= input
-                .add(
-                    TextEdit::singleline(&mut draft.title)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Optional"),
-                )
-                .changed();
-            input.label("Paste Lyrics");
-            let response = ScrollArea::vertical()
-                .id_salt("raw-lyrics")
-                .max_height(235.0)
-                .auto_shrink([false, true])
-                .show(input, |ui| {
-                    ui.add(
-                        TextEdit::multiline(&mut draft.original)
-                            .hint_text("[Verse 1]\nPaste your original lyrics here")
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(11),
-                    )
-                })
-                .inner;
-            changed |= response.changed();
-            focus_first(&response, &mut draft.focus);
-            if changed {
-                draft.refresh();
+            ui.separator();
+            draft.focus |= previous != draft.mode;
+            if draft.mode == SongMode::Search {
+                return self.song_search(ui, draft);
             }
-            let preview = &mut columns[1];
-            preview.label(RichText::new("Cleaned lyrics").strong());
-            let width = preview.available_width();
-            card(INSET, DIVIDER, 8).show(preview, |ui| {
-                ui.set_width((width - 18.0).max(60.0));
-                ScrollArea::vertical()
-                    .id_salt("cleaned-lyrics")
-                    .max_height(270.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if draft.parsed.cues.is_empty() {
-                            secondary(ui, "Song sections will appear here as you paste.");
-                        }
-                        for (index, cue) in draft.parsed.cues.iter().enumerate() {
-                            let label = draft.parsed.slide_label(index);
-                            ui.label(RichText::new(label.as_ref()).color(ACCENT).strong());
-                            if let Content::Text { text, .. } = &cue.content {
-                                ui.label(text);
-                            }
-                            ui.add_space(6.0);
-                        }
-                        if !draft.parsed.credits.is_empty() {
-                            ui.label(RichText::new("Credits").strong());
-                            for line in &draft.parsed.credits {
-                                secondary(ui, line);
-                            }
-                        }
-                        if !draft.parsed.chords.is_empty() {
-                            ui.label(RichText::new("Chords").strong());
-                            for line in &draft.parsed.chords {
-                                secondary(ui, line);
-                            }
-                        }
-                    });
-            });
-        });
-        let button = if editing { "Save song" } else { "Add Song" };
-        let (commit, cancel) = dialog_actions(ui, button, !draft.parsed.cues.is_empty());
+        }
+
+        ui.label("Song title");
+        let changed = ui
+            .add(
+                TextEdit::singleline(&mut draft.title)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Optional"),
+            )
+            .changed();
+        ui.label("Use a blank line between sections. Headings like [Verse 1] and [Chorus] are recognized.");
+        let height = (ui.ctx().content_rect().height() * 0.43).clamp(100.0, 290.0);
+        let response = ScrollArea::vertical()
+            .id_salt("raw-lyrics")
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut draft.original)
+                        .hint_text("Paste or type lyrics")
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(10),
+                )
+            })
+            .inner;
+        focus_first(&response, &mut draft.focus);
+        if changed || response.changed() {
+            draft.refresh();
+        }
+        let count = draft.parsed.cues.len();
+        if count > 0 {
+            secondary(
+                ui,
+                if count == 1 {
+                    "1 slide".to_owned()
+                } else {
+                    format!("{count} slides")
+                },
+            );
+        }
+        let button = if editing {
+            "Save song"
+        } else {
+            "Add to playlist"
+        };
+        let (commit, cancel) = dialog_actions(ui, button, count > 0);
         if commit {
             let item = draft.parsed.clone();
             if let Some(index) = draft.edit_index {
@@ -306,6 +295,100 @@ impl Operator {
             return true;
         }
         cancel
+    }
+
+    fn song_search(&mut self, ui: &mut Ui, draft: &mut SongEditor) -> bool {
+        let previous = draft.source;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut draft.source, SongSource::Saved, "Saved songs");
+            let _online =
+                ui.selectable_value(&mut draft.source, SongSource::Online, "Online hymns");
+            #[cfg(test)]
+            super::desktop_tests::record_target(&_online, "online-hymns");
+        });
+        draft.focus |= previous != draft.source;
+        let field = ui.add(
+            TextEdit::singleline(&mut draft.query)
+                .hint_text("Search by title or author")
+                .desired_width(f32::INFINITY),
+        );
+        focus_first(&field, &mut draft.focus);
+        let query = draft.query.trim().to_lowercase();
+        let max_height = (ui.ctx().content_rect().height() * 0.48).clamp(110.0, 322.0);
+        if draft.source == SongSource::Online {
+            self.hymn_catalog.poll();
+            ui.hyperlink_to(
+                "Open Hymnal Project · public-domain catalog",
+                hymnal::SOURCE,
+            );
+            match &self.hymn_catalog {
+                Catalog::Idle => self.hymn_catalog.load(),
+                Catalog::Loading(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        secondary(ui, "Loading hymn catalog…");
+                    });
+                }
+                Catalog::Failed(error) => {
+                    ui.label(RichText::new(error).color(ATTENTION));
+                    if ui.button("Retry").clicked() {
+                        self.hymn_catalog.load();
+                    }
+                }
+                Catalog::Ready(_) => {}
+            }
+            if matches!(self.hymn_catalog, Catalog::Loading(_)) {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+        let item = ScrollArea::vertical()
+            .id_salt(("song-search", draft.source == SongSource::Online))
+            .max_height(max_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| match draft.source {
+                SongSource::Saved => {
+                    let matches = self.library.iter().filter(|item| {
+                        item.original.is_some()
+                            && (item.title.to_lowercase().contains(&query)
+                                || item
+                                    .credits
+                                    .iter()
+                                    .any(|line| line.to_lowercase().contains(&query)))
+                    });
+                    song_results(
+                        ui,
+                        matches.map(|item| (item.title.as_str(), "", item)),
+                        "No matching saved songs.",
+                    )
+                    .cloned()
+                }
+                SongSource::Online => match &self.hymn_catalog {
+                    Catalog::Ready(hymns) if query.is_empty() => {
+                        secondary(
+                            ui,
+                            format!("Search {} hymns by title or author.", hymns.len()),
+                        );
+                        None
+                    }
+                    Catalog::Ready(hymns) => song_results(
+                        ui,
+                        hymns
+                            .iter()
+                            .filter(|hymn| hymn.matches(&query))
+                            .map(|hymn| (hymn.title.as_str(), hymn.credits.as_str(), hymn)),
+                        "No matching hymns.",
+                    )
+                    .map(hymnal::Hymn::to_item),
+                    _ => None,
+                },
+            })
+            .inner;
+        if let Some(item) = item {
+            self.add_item(item);
+            return true;
+        }
+        ui.button("Cancel").clicked()
     }
 
     fn scripture_dialog(&mut self, ui: &mut Ui, draft: &mut ScriptureEditor) -> bool {
@@ -424,12 +507,59 @@ impl Operator {
     }
 }
 
+fn song_results<T>(
+    ui: &mut Ui,
+    results: impl Iterator<Item = (impl AsRef<str>, impl AsRef<str>, T)>,
+    empty: &str,
+) -> Option<T> {
+    let mut found = false;
+    for (title, detail, result) in results {
+        let _first = !found;
+        found = true;
+        let title = title.as_ref();
+        let detail = detail.as_ref();
+        if ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let add = ui
+                    .button("Add")
+                    .on_hover_text(format!("Add {title} to playlist"));
+                #[cfg(test)]
+                if _first {
+                    super::desktop_tests::record_target(&add, "add-song-result");
+                }
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(title).truncate())
+                        .on_hover_text(title);
+                    if !detail.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(detail).small()).truncate())
+                            .on_hover_text(detail);
+                    }
+                });
+                add.clicked()
+            })
+            .inner
+        {
+            return Some(result);
+        }
+        ui.separator();
+    }
+    if !found {
+        secondary(ui, empty);
+    }
+    None
+}
+
 fn dialog_actions(ui: &mut Ui, action: &str, enabled: bool) -> (bool, bool) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        let commit = primary(ui, action, enabled).clicked();
+        let commit = primary(ui, action, enabled);
+        #[cfg(test)]
+        if action == "Add to playlist" {
+            super::desktop_tests::record_target(&commit, "paste-song");
+        }
         let cancel = ui.button("Cancel").clicked();
-        (commit, cancel)
+        (commit.clicked(), cancel)
     })
     .inner
 }
@@ -495,6 +625,7 @@ impl ScriptureEditor {
 impl Operator {
     pub(super) fn open_scripture_drawer(&mut self) {
         self.switch_workspace(super::Workspace::Show);
+        self.library_open = false;
         self.drawer
             .get_or_insert_with(ScriptureEditor::default)
             .focus = true;

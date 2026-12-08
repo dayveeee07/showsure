@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod core;
+mod hymnal;
 mod operator;
 mod outputs;
 mod sample;

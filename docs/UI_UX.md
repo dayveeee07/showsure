@@ -6,9 +6,9 @@ ShowSure has exactly three primary workspaces in a persistent navigation strip *
 
 | Region | Contents |
 | --- | --- |
-| Top | Compact workspace navigation, current playlist, Preview/Live and Rehearsal status, Go Live and live navigation. Keep Blank accessible. |
-| Left | Playlist and Library with visible active view, local search and built-in filters. Support inserting, reordering, duplicating and removing occurrences without editing library content. Put fast creation next to the matching filter, with quick access to Add Song and Scripture. |
-| Center | Large slide grid for a multi-slide selection. Use a focused content surface for a single still, video or countdown. Keep enough cue text visible to navigate, distinguish repeated sections by occurrence, and mark the selected cue and published cue separately. |
+| Top | Compact workspace navigation, a dedicated Library button, current playlist, Preview/Live and Rehearsal status, Go Live and live navigation. Keep Blank accessible. |
+| Left | Playlist with quick access to Add Song and Scripture. Reorder, duplicate and remove occurrences without editing library content. Keep the playlist visible while browsing the Library. |
+| Center | Numbered slide previews with Grid, List and Preview size controls. Show transparency with a subtle checkerboard and use the slide's authored background or media where available. Use a focused content surface for a single slide. Keep Selected and Live distinct. Library has its own search and filter toolbar and adds selected items to the playlist. |
 | Right | Preview and Up Next, plus an individually named live preview and status for each configured output. Associate each whole-output Clear and Restore with its destination. Show layer controls contextually when available. |
 | Bottom | Collapsible resource drawer for contextual resources such as recent media or Scripture lookup. Keep the slide grid primary when the drawer is closed. |
 

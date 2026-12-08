@@ -7,6 +7,7 @@
 - **Baseline checks** passed for the Windows release build, all nine existing tests, workspace formatting, Clippy with warnings denied and OBS JavaScript syntax. The [verification record](#baseline-verification) gives the commands. The [December 8 v0.1 evidence](#historical-v01-acceptance) carries forward the earlier desktop rehearsal.
 - **R3 foundation** uses [fresh v0.2 JSON storage](docs/ARCHITECTURE.md#v02-json-storage). Version 0.1 was never deployed to production, so the planned legacy migration was dropped. Existing v0.1 files stay in place. The app now runs the existing operator flow against versioned v2 records.
 - **R4** implements Show, Edit and Setup on the revision branch. The operator uses pinned Inter and Phosphor, sees the selected and published slides separately, and can monitor both destinations in Show. Setup applies output drafts explicitly and disarms changed devices or endpoints. See [R4 verification](#r4-windows-rehearsal) for the workstation checks and remaining hardware gates.
+- **R4 refinement** gives Library a dedicated view, adds Grid, List and size controls for numbered slide previews, and separates song paste from saved-song and optional online hymn search. The native rehearsal applied the slide controls, pasted a song, added a catalog result, reopened the playlist and checked the published Browser state. The live catalog check found 330 eligible entries from the November 2026 edition. [Catalog source and copying terms](docs/SOURCES.md#online-hymn-search)
 - **Offscreen feasibility** met the 30 fps CPU target at both sizes without sustained misses. The [experiment report](docs/OFFSCREEN_FEASIBILITY.md) records the results and remaining SDK package and receiver work for R6–R8.
 - **Next** is R5's playlist and library lifecycle plus a realistic mixed-service rehearsal. Carry the open physical display, production OBS and Windows system scaling checks into the Friday release gates.
 
@@ -104,6 +105,8 @@ Windows verification passed for all 15 tests, formatting, Clippy with warnings d
 & scripts/cargo.ps1 test --workspace --locked --offline
 & scripts/cargo.ps1 test --locked --offline windows_workspace_rehearsal '--' --ignored --nocapture
 ```
+
+The desktop rehearsal uses saved-song search by default. Set `SHOWSURE_REHEARSE_ONLINE=1` for the online catalog path, or run `fetches_the_open_hymnal_from_its_publisher` as an ignored test to check the catalog independently.
 
 ## Historical v0.1 acceptance
 

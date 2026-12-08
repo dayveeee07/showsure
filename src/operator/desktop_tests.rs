@@ -23,6 +23,7 @@ fn windows_workspace_rehearsal() {
     crate::sample::install(Some(&data)).unwrap();
 
     let port = new_listener().local_addr().unwrap().port();
+    let online = std::env::var_os("SHOWSURE_REHEARSE_ONLINE").is_some();
     let store = Store::new(data.clone());
     let mut room = store.load_room().unwrap();
     room.obs_port = port;
@@ -53,6 +54,7 @@ fn windows_workspace_rehearsal() {
                 frame: 0,
                 pending: false,
                 started: Instant::now(),
+                online,
             }))
         }),
     )
@@ -88,7 +90,7 @@ fn state(port: u16) -> Value {
     serde_json::from_slice(&bytes[start..]).unwrap()
 }
 
-const SHOTS: [(&str, Workspace); 12] = [
+const SHOTS: [(&str, Workspace); 16] = [
     ("show-laptop", Workspace::Show),
     ("edit-laptop", Workspace::Edit),
     ("setup-laptop", Workspace::Setup),
@@ -101,7 +103,29 @@ const SHOTS: [(&str, Workspace); 12] = [
     ("show-150-percent", Workspace::Show),
     ("edit-150-percent", Workspace::Edit),
     ("setup-150-percent", Workspace::Setup),
+    ("library-laptop", Workspace::Show),
+    ("slide-list-laptop", Workspace::Show),
+    ("paste-song-laptop", Workspace::Show),
+    ("search-song-laptop", Workspace::Show),
 ];
+
+pub(super) fn record_target(response: &egui::Response, name: &'static str) {
+    response.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new(("rehearsal-target", name)), response.rect);
+    });
+}
+
+fn click(input: &mut egui::RawInput, pos: egui::Pos2) {
+    input.events.push(Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        input.events.push(Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
 
 struct Rehearsal {
     operator: Operator,
@@ -111,26 +135,18 @@ struct Rehearsal {
     frame: usize,
     pending: bool,
     started: Instant,
+    online: bool,
 }
 
 impl eframe::App for Rehearsal {
-    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
-        if self.stage > 0 && self.stage < SHOTS.len() && self.frame == 1 {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        if (1..12).contains(&self.stage) && self.frame == 1 {
             let x = match SHOTS[self.stage].1 {
                 Workspace::Show => 179.0,
                 Workspace::Edit => 258.0,
                 Workspace::Setup => 336.0,
             };
-            let pos = egui::pos2(x, 23.0);
-            input.events.push(Event::PointerMoved(pos));
-            for pressed in [true, false] {
-                input.events.push(Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                });
-            }
+            click(input, egui::pos2(x, 23.0));
         }
         if self.stage == 0 && self.frame == 1 {
             input.events.push(Event::Key {
@@ -141,6 +157,54 @@ impl eframe::App for Rehearsal {
                 modifiers: egui::Modifiers::NONE,
             });
         }
+        let target = match (self.stage, self.frame) {
+            (12, 1) => "library",
+            (13, 1) => {
+                click(input, egui::pos2(179.0, 23.0));
+                return;
+            }
+            (13, 3) => "slide-list",
+            (13, 4..=6) => "slide-size",
+            (14, 1) | (15, 5) => "add-song",
+            (15, 1) => {
+                input.events.push(Event::Paste(
+                    "First proof of song entry\n\nSecond verse for the rehearsal".into(),
+                ));
+                return;
+            }
+            (15, 3) => "paste-song",
+            (15, 7) => "search-songs",
+            (15, 8) if self.online => "online-hymns",
+            (15, 10) => {
+                let query = if self.online {
+                    "Amazing Grace"
+                } else {
+                    "Morning prayer"
+                };
+                input.events.push(Event::Text(query.into()));
+                return;
+            }
+            (16, 1) => "add-song-result",
+            _ => return,
+        };
+        let rect = ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::new(("rehearsal-target", target))))
+            .unwrap_or_else(|| panic!("Rehearsal control {target} was missing"));
+        if target == "slide-size" {
+            let offset = if self.frame == 4 { 21.0 } else { 65.0 };
+            let pos = egui::pos2(rect.left() + offset, rect.center().y);
+            input.events.push(Event::PointerMoved(pos));
+            if self.frame != 5 {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: self.frame == 4,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        } else {
+            click(input, rect.center());
+        }
     }
 
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
@@ -150,6 +214,43 @@ impl eframe::App for Rehearsal {
         );
         if self.stage >= SHOTS.len() {
             if self.stage == SHOTS.len() {
+                if self.frame < 3 {
+                    self.operator.update(ctx, frame);
+                    self.frame += 1;
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    return;
+                }
+                let playlist = self.operator.presentation.as_ref().unwrap();
+                assert_eq!(playlist.items.len(), 9);
+                assert_eq!(playlist.items[7].title, "First proof of song entry");
+                let added = if self.online {
+                    "Amazing Grace"
+                } else {
+                    "Morning prayer"
+                };
+                assert!(playlist.items[8].title.starts_with(added));
+                assert_eq!(
+                    self.operator
+                        .store
+                        .as_ref()
+                        .unwrap()
+                        .open(&playlist.id)
+                        .unwrap()
+                        .items
+                        .len(),
+                    9
+                );
+                assert!(self.operator.dialog.is_none());
+                let published = state(self.port);
+                assert!(
+                    published["cue"]["text"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Here in the quiet")
+                );
+                println!(
+                    "Paste, searched-song insertion, Library and slide display controls passed."
+                );
                 self.verify_outputs(ctx);
                 self.stage += 1;
             }
@@ -166,6 +267,7 @@ impl eframe::App for Rehearsal {
                     ctx.set_zoom_factor(1.25);
                 }
                 9 => ctx.set_zoom_factor(1.50),
+                12 => ctx.set_zoom_factor(1.0),
                 _ => {}
             }
         }
@@ -220,21 +322,57 @@ impl eframe::App for Rehearsal {
                         .unwrap()
                         .starts_with("Here in the quiet")
                 );
-                assert_eq!(
-                    self.operator.session.preview.as_ref().unwrap().label,
-                    "Chorus"
-                );
+                if self.stage < 15 {
+                    assert_eq!(
+                        self.operator.session.preview.as_ref().unwrap().label,
+                        "Chorus"
+                    );
+                }
                 self.stage += 1;
                 self.frame = 0;
                 self.pending = false;
                 ctx.request_repaint_after(Duration::from_millis(100));
                 return;
             }
-        } else if self.frame == 5 {
+        } else if self.frame
+            >= match self.stage {
+                13 => 7,
+                14 => 10,
+                15 => 13,
+                _ => 5,
+            }
+            && (!self.online
+                || self.stage != 15
+                || !matches!(
+                    self.operator.hymn_catalog,
+                    crate::hymnal::Catalog::Loading(_)
+                ))
+            && ctx.input(|input| {
+                input.viewport().minimized != Some(true)
+                    && input
+                        .viewport()
+                        .inner_rect
+                        .is_some_and(|rect| rect.is_positive())
+            })
+        {
             assert!(
                 self.operator.workspace == workspace,
                 "Workspace button did not switch to {name}"
             );
+            if self.stage == 12 {
+                assert!(self.operator.library_open);
+            }
+            if self.stage == 13 {
+                assert!(!self.operator.library_open);
+                assert!(self.operator.slide_layout == super::workspace::SlideLayout::List);
+                assert!(self.operator.slide_size > 180.0);
+            }
+            if self.stage == 15 && self.online {
+                assert!(matches!(
+                    self.operator.hymn_catalog,
+                    crate::hymnal::Catalog::Ready(_)
+                ));
+            }
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(name)));
             self.pending = true;
         }

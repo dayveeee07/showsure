@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -14,30 +13,16 @@ use super::theme::{
     self, ACCENT, ACTIVE, ATTENTION, BACKGROUND, DIVIDER, ELEVATED, INSET, Icon, MUTED, PANEL,
     SELECTED, TEXT, focus_outline, glyph, icon_button, paint_icon, panel, primary, secondary,
 };
-use super::{CueSurfaceSize, Operator, cue_excerpt, cue_surface, paint_cue_text};
+use super::{
+    CueImage, Operator, cue_excerpt, cue_surface, paint_checkerboard, paint_cue_text,
+    paint_slide_backdrop, paint_slide_preview,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum CueDensity {
+pub(super) enum SlideLayout {
     #[default]
-    Standard,
-    Compact,
-}
-
-impl CueDensity {
-    fn columns(self, available: f32, gap: f32) -> usize {
-        let (target, limit) = match self {
-            Self::Standard => (174.0, 4),
-            Self::Compact => (140.0, 6),
-        };
-        (((available + gap) / (target + gap)).floor() as usize).clamp(1, limit)
-    }
-
-    fn tile_height(self, width: f32) -> f32 {
-        match self {
-            Self::Standard => (width * 0.58).clamp(112.0, 258.0),
-            Self::Compact => (width * 0.52).clamp(88.0, 170.0),
-        }
-    }
+    Grid,
+    List,
 }
 
 impl Operator {
@@ -79,29 +64,48 @@ impl Operator {
             ui.add(Label::new(RichText::new(&item.title).font(theme::semibold(20.0))).truncate())
                 .on_hover_text(&item.title);
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             secondary(ui, format!("{} · {}", item_kind(item), count_slides(item)));
             if item.cues.len() > 1 {
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.selectable_value(&mut self.cue_density, CueDensity::Compact, "Compact");
-                    ui.selectable_value(&mut self.cue_density, CueDensity::Standard, "Standard");
+                ui.separator();
+                for (layout, icon, label) in [
+                    (SlideLayout::Grid, Icon::Grid, "Grid"),
+                    (SlideLayout::List, Icon::List, "List"),
+                ] {
+                    let button = icon_button(ui, icon, label, self.slide_layout == layout, true);
+                    #[cfg(test)]
+                    if layout == SlideLayout::List {
+                        super::desktop_tests::record_target(&button, "slide-list");
+                    }
+                    if button.clicked() {
+                        self.slide_layout = layout;
+                    }
+                }
+                ui.scope(|ui| {
+                    ui.spacing_mut().slider_width = 86.0;
+                    let slider = ui
+                        .add(
+                            egui::Slider::new(&mut self.slide_size, 120.0..=460.0)
+                                .text("Preview size")
+                                .show_value(false),
+                        )
+                        .on_hover_text("Adjust slide previews in Show");
+                    #[cfg(test)]
+                    super::desktop_tests::record_target(&slider, "slide-size");
+                    let _ = slider;
                 });
-            } else {
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(if live_cue == Some(0) {
-                            "Published + selected"
-                        } else {
-                            "Selected"
-                        })
+            } else if live_cue == Some(0) {
+                ui.label(
+                    RichText::new("Live · Selected")
                         .font(theme::medium(12.0))
-                        .color(if live_cue == Some(0) {
-                            ACTIVE
-                        } else {
-                            ACCENT
-                        }),
-                    );
-                });
+                        .color(ACTIVE),
+                );
+            } else {
+                ui.label(
+                    RichText::new("Selected")
+                        .font(theme::medium(12.0))
+                        .color(ACCENT),
+                );
             }
         });
         ui.add_space(8.0);
@@ -112,25 +116,31 @@ impl Operator {
         }
 
         let gap = ui.spacing().item_spacing.x;
-        let available = ui.available_width();
-        let columns = self.cue_density.columns(available, gap);
-        let width = ((available - gap * (columns - 1) as f32) / columns as f32).floor();
-        let tile_height = self.cue_density.tile_height(width);
+        let available = ui.available_width().max(1.0);
+        let thumb_width = self.slide_size.min(available);
+        let (columns, size) = match self.slide_layout {
+            SlideLayout::Grid => (
+                (((available + gap) / (thumb_width + gap)).floor() as usize).max(1),
+                Vec2::new(thumb_width, thumb_width * 9.0 / 16.0 + 25.0),
+            ),
+            SlideLayout::List => (
+                1,
+                Vec2::new(available, (thumb_width * 0.30).clamp(69.0, 134.0)),
+            ),
+        };
         let focus_key = ui.id().with("cue-focus");
-        let selection = (key, selected);
+        let selection = (
+            key,
+            selected,
+            columns,
+            size.y.to_bits(),
+            self.slide_layout == SlideLayout::List,
+        );
         let reveal = ui.data_mut(|data| {
-            let previous = data.get_temp::<(Id, usize)>(focus_key);
+            let previous = data.get_temp::<(Id, usize, usize, u32, bool)>(focus_key);
             data.insert_temp(focus_key, selection);
             previous != Some(selection)
         });
-        let labels: Vec<_> = (0..item.cues.len())
-            .map(|index| item.slide_label(index))
-            .collect();
-        let mut label_counts = HashMap::new();
-        for label in &labels {
-            *label_counts.entry(label.as_ref()).or_insert(0) += 1;
-        }
-        let mut occurrences = HashMap::new();
         let mut chosen = None;
         ScrollArea::vertical()
             .id_salt(key)
@@ -140,23 +150,19 @@ impl Operator {
                     ui.horizontal(|ui| {
                         for (column, cue) in cues.iter().enumerate() {
                             let index = row * columns + column;
-                            let label = labels[index].as_ref();
-                            let count = label_counts[label];
-                            let title = if count > 1 {
-                                let occurrence = occurrences.entry(label).or_insert(0);
-                                *occurrence += 1;
-                                format!("{label} · {occurrence}/{count}")
-                            } else {
-                                label.to_owned()
-                            };
+                            let label = item.slide_label(index);
                             let response = cue_tile(
                                 ui,
-                                Vec2::new(width, tile_height),
-                                index,
-                                &title,
-                                cue,
-                                index == selected,
-                                live_cue == Some(index),
+                                SlideTile {
+                                    size,
+                                    index,
+                                    label: label.as_ref(),
+                                    cue,
+                                    selected: index == selected,
+                                    live: live_cue == Some(index),
+                                    layout: self.slide_layout,
+                                },
+                                &mut self.preview_image,
                             );
                             if reveal && index == selected {
                                 response.scroll_to_me(None);
@@ -179,30 +185,21 @@ impl Operator {
 
     fn single_cue_workspace(&mut self, ui: &mut Ui, cue: &Cue) {
         let available = ui.available_width();
-        let width = available.min((ui.available_height() * 16.0 / 9.0).max(180.0));
+        let ratio = cue.canvas.width as f32 / cue.canvas.height as f32;
+        let width = available.min((ui.available_height() * ratio).max(120.0));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space((available - width) * 0.5);
             ui.vertical(|ui| {
                 ui.set_width(width);
-                cue_surface(
-                    ui,
-                    Some(cue),
-                    None,
-                    &mut self.preview_image,
-                    CueSurfaceSize {
-                        height: width * 9.0 / 16.0,
-                        countdown: None,
-                    },
-                    "",
-                );
+                cue_surface(ui, Some(cue), &mut self.preview_image, width / ratio);
             });
         });
     }
 
     pub(super) fn show_workspace(&mut self, ctx: &Context, countdown: Option<u32>) {
         self.show_toolbar(ctx);
-        self.playlist_rail(ctx, true);
+        self.playlist_rail(ctx);
         if self.show_monitors {
             let width = (ctx.content_rect().width() * 0.21).clamp(204.0, 306.0);
             egui::SidePanel::right("show-monitors")
@@ -245,7 +242,11 @@ impl Operator {
                             self.scripture_drawer(ui);
                         }
                     });
-                self.cue_workspace(ui);
+                if self.library_open {
+                    self.library_workspace(ui);
+                } else {
+                    self.cue_workspace(ui);
+                }
             });
     }
 
@@ -338,13 +339,8 @@ impl Operator {
         cue_surface(
             ui,
             self.session.preview.as_ref(),
-            None,
             &mut self.preview_image,
-            CueSurfaceSize {
-                height,
-                countdown: None,
-            },
-            "Select a slide",
+            height,
         );
         ui.horizontal(|ui| {
             glyph(ui, Icon::Play, 16.0, MUTED);
@@ -492,7 +488,7 @@ impl Operator {
     }
 
     pub(super) fn edit_workspace(&mut self, ctx: &Context) {
-        self.playlist_rail(ctx, false);
+        self.playlist_rail(ctx);
         let width = (ctx.content_rect().width() * 0.21).clamp(190.0, 266.0);
         egui::SidePanel::right("edit-inspector")
             .resizable(false)
@@ -523,9 +519,7 @@ impl Operator {
         };
         let title = item.title.clone();
         let cue = item.cues[selected].clone();
-        let labels: Vec<_> = (0..item.cues.len())
-            .map(|index| numbered_slide_title(index, &item.slide_label(index)))
-            .collect();
+        let slide_count = item.cues.len();
         ui.horizontal(|ui| {
             glyph(ui, item_icon(item), 24.0, ACCENT);
             ui.add(Label::new(RichText::new(title).font(theme::semibold(20.0))).truncate());
@@ -537,17 +531,17 @@ impl Operator {
                     "{} · Slide {} of {}",
                     item_kind(item),
                     selected + 1,
-                    labels.len()
+                    slide_count
                 ),
             );
         });
-        if labels.len() > 1 {
+        if slide_count > 1 {
             let mut choice = selected;
             egui::ComboBox::from_id_salt("edit-slide")
-                .selected_text(&labels[selected])
+                .selected_text((selected + 1).to_string())
                 .show_ui(ui, |ui| {
-                    for (index, label) in labels.iter().enumerate() {
-                        ui.selectable_value(&mut choice, index, label);
+                    for index in 0..slide_count {
+                        ui.selectable_value(&mut choice, index, (index + 1).to_string());
                     }
                 });
             if choice != selected {
@@ -685,17 +679,7 @@ fn output_surface(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 8.0, INSET);
     if browser {
-        let cell = 12.0;
-        for row in 0..(rect.height() / cell).ceil() as usize {
-            for col in (row % 2..(rect.width() / cell).ceil() as usize).step_by(2) {
-                let min = rect.min + Vec2::new(col as f32, row as f32) * cell;
-                painter.rect_filled(
-                    Rect::from_min_size(min, Vec2::splat(cell)).intersect(rect),
-                    0.0,
-                    PANEL,
-                );
-            }
-        }
+        paint_checkerboard(&painter, rect);
     }
     let mut frame = rect;
     if overlay.is_some() {
@@ -810,97 +794,107 @@ pub(super) fn service_row(
     response.on_hover_text(&item.title)
 }
 
-fn cue_tile(
-    ui: &mut Ui,
+struct SlideTile<'a> {
     size: Vec2,
     index: usize,
-    title: &str,
-    cue: &Cue,
-    staged: bool,
+    label: &'a str,
+    cue: &'a Cue,
+    selected: bool,
     live: bool,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let text = match &cue.content {
-        Content::Text { text, .. } | Content::Overlay { text, .. } => text.as_str(),
-        _ => cue_excerpt(cue),
+    layout: SlideLayout,
+}
+
+fn cue_tile(ui: &mut Ui, tile: SlideTile<'_>, images: &mut CueImage) -> Response {
+    let (rect, response) = ui.allocate_exact_size(tile.size, Sense::click());
+    let number = (tile.index + 1).to_string();
+    let name = if tile.label == number {
+        format!("Slide {number}")
+    } else {
+        format!("Slide {number}, {}", tile.label)
     };
-    let label = numbered_slide_title(index, title);
-    response
-        .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, staged, &label));
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, true, tile.selected, &name)
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
     let painter = ui.painter_at(rect);
-    let fill = if staged {
+    let fill = if tile.selected {
         SELECTED
     } else if response.hovered() {
         ELEVATED
     } else {
         INSET
     };
-    let border = if staged || response.has_focus() {
+    let border = if tile.selected || response.has_focus() {
         ACCENT
-    } else if live {
+    } else if tile.live {
         ACTIVE
     } else {
         DIVIDER
     };
-    painter.rect(
+    painter.rect_filled(rect, 8, fill);
+
+    let mut header = rect.shrink2(Vec2::new(9.0, 5.0));
+    header.max.y = header.min.y + 20.0;
+    painter.text(
+        header.left_top(),
+        Align2::LEFT_TOP,
+        &number,
+        theme::medium(12.0),
+        if tile.selected { ACCENT } else { MUTED },
+    );
+    let status = match (tile.live, tile.selected) {
+        (true, true) => "LIVE · SELECTED",
+        (true, false) => "LIVE",
+        (false, true) => "SELECTED",
+        (false, false) => "",
+    };
+    painter.text(
+        header.right_top(),
+        Align2::RIGHT_TOP,
+        status,
+        theme::medium(9.0),
+        if tile.live { ACTIVE } else { ACCENT },
+    );
+
+    let mut body = rect.shrink(4.0);
+    body.min.y += 21.0;
+    let excerpt = match &tile.cue.content {
+        Content::Text { text, .. } | Content::Overlay { text, .. } => text.as_str(),
+        _ => cue_excerpt(tile.cue),
+    };
+    if tile.layout == SlideLayout::List
+        && matches!(
+            tile.cue.content,
+            Content::Text { .. } | Content::Overlay { .. }
+        )
+    {
+        paint_slide_backdrop(ui, body, tile.cue, images);
+        let text = body.shrink2(Vec2::new(8.0, 5.0));
+        let font = (body.height() * 0.24).clamp(12.0, 18.0);
+        let rows = (text.height() / (font * 1.25)).floor().max(1.0) as usize;
+        paint_lines(ui, text, excerpt, font, TEXT, rows);
+    } else {
+        let ratio = tile.cue.canvas.width as f32 / tile.cue.canvas.height as f32;
+        let width = body.width().min(body.height() * ratio);
+        let artwork = Rect::from_center_size(body.center(), Vec2::new(width, width / ratio));
+        paint_slide_preview(ui, artwork, tile.cue, images);
+    }
+
+    painter.rect_stroke(
         rect,
         8,
-        fill,
-        Stroke::new(if staged { 1.5_f32 } else { 1.0_f32 }, border),
+        Stroke::new(if tile.selected { 1.5_f32 } else { 1.0_f32 }, border),
         StrokeKind::Inside,
     );
     focus_outline(ui, &response);
-    let padded = rect.shrink2(Vec2::new(10.0, 8.0));
-    let mut heading = padded;
-    heading.max.y = heading.min.y + 19.0;
-    if live || staged {
-        let state = match (live, staged) {
-            (true, true) => "LIVE · SELECTED",
-            (true, false) => "LIVE",
-            _ => "SELECTED",
-        };
-        let font = theme::medium(9.0);
-        let color = if live { ACTIVE } else { ACCENT };
-        let marker = painter.layout_no_wrap(state.to_owned(), font, color);
-        let width = marker.size().x;
-        painter.galley(heading.right_top() - Vec2::new(width, -2.0), marker, color);
-        heading.max.x -= width + 6.0;
-    }
-    let section_color = MUTED;
-    paint_lines(
-        ui,
-        heading,
-        &label,
-        13.0,
-        if staged { ACCENT } else { section_color },
-        1,
-    );
-    let mut body = padded;
-    body.min.y += 20.0;
-    let body = body.shrink2(Vec2::new(4.0, 4.0));
-    let painter = ui.painter_at(body);
-    let size = (body.width() * 0.08).clamp(11.0, 22.0);
-    let layout = |size: f32, max_rows| {
-        let mut job = LayoutJob::simple(
-            text.to_owned(),
-            FontId::proportional(size),
-            TEXT,
-            body.width(),
-        );
-        job.halign = Align::Center;
-        job.wrap.max_rows = max_rows;
-        painter.layout_job(job)
-    };
-    let galley = [size, size * 0.85, 11.0]
-        .into_iter()
-        .map(|size| layout(size, usize::MAX))
-        .find(|galley| galley.size().y <= body.height())
-        .unwrap_or_else(|| {
-            let height = ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(11.0)));
-            layout(11.0, (body.height() / height).floor().max(1.0) as usize)
-        });
-    painter.galley(body.center() - galley.rect.center().to_vec2(), galley, TEXT);
-    response.on_hover_text(text)
+    response.on_hover_text(if excerpt.is_empty() {
+        name
+    } else {
+        format!("{name}\n{excerpt}")
+    })
 }
 
 fn paint_lines(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32, max_rows: usize) {
@@ -933,22 +927,13 @@ pub(super) fn item_kind(item: &Item) -> &'static str {
     }
 }
 
-fn item_icon(item: &Item) -> Icon {
+pub(super) fn item_icon(item: &Item) -> Icon {
     match item_kind(item) {
         "Song" => Icon::Song,
         "Scripture" => Icon::Scripture,
         "Countdown" => Icon::Timer,
         "Image" | "Video" => Icon::Media,
         _ => Icon::Slide,
-    }
-}
-
-fn numbered_slide_title(index: usize, title: &str) -> String {
-    let number = index + 1;
-    if title == format!("Slide {number}") {
-        title.to_owned()
-    } else {
-        format!("{number}   {title}")
     }
 }
 

@@ -5,9 +5,10 @@ use eframe::egui::{
 use super::Operator;
 use super::dialogs::{Dialog, ItemEditor, NewPresentation, SongEditor};
 use super::theme::{
-    self, ACCENT, ACTIVE, ATTENTION, DIVIDER, Icon, MUTED, PANEL, icon_button, panel, secondary,
+    self, ACCENT, ACTIVE, ATTENTION, DIVIDER, Icon, MUTED, PANEL, glyph, icon_button, panel,
+    secondary,
 };
-use super::workspace::{item_kind, service_row};
+use super::workspace::{item_icon, item_kind, service_row};
 use crate::core::{Content, Item, Session};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,10 +73,24 @@ impl Operator {
                         (Workspace::Edit, Icon::Edit, "Edit"),
                         (Workspace::Setup, Icon::Setup, "Setup"),
                     ] {
-                        if icon_button(ui, icon, name, workspace == self.workspace, true).clicked()
-                        {
+                        let selected = workspace == self.workspace
+                            && !(workspace == Workspace::Show && self.library_open);
+                        if icon_button(ui, icon, name, selected, true).clicked() {
                             self.switch_workspace(workspace);
+                            if workspace == Workspace::Show {
+                                self.library_open = false;
+                            }
                         }
+                    }
+                    ui.separator();
+                    let library_visible = self.workspace == Workspace::Show && self.library_open;
+                    let library = icon_button(ui, Icon::Library, "Library", library_visible, true);
+                    #[cfg(test)]
+                    super::desktop_tests::record_target(&library, "library");
+                    if library.clicked() {
+                        self.switch_workspace(Workspace::Show);
+                        self.library_open = !library_visible;
+                        self.library_focus = self.library_open;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (label, color) = session_indicator(&self.session);
@@ -130,27 +145,16 @@ impl Operator {
             });
     }
 
-    pub(super) fn playlist_rail(&mut self, ctx: &Context, show_library: bool) {
+    pub(super) fn playlist_rail(&mut self, ctx: &Context) {
         let width = (ctx.content_rect().width() * 0.18).clamp(168.0, 248.0);
         egui::SidePanel::left("playlist-rail")
             .resizable(false)
             .exact_width(width)
             .frame(panel(PANEL, 12))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if show_library {
-                        ui.selectable_value(&mut self.library_tab, false, "Playlist");
-                        ui.selectable_value(&mut self.library_tab, true, "Library");
-                    } else {
-                        ui.label(RichText::new("Playlist").font(theme::semibold(15.0)));
-                    }
-                });
+                ui.label(RichText::new("Playlist").font(theme::semibold(15.0)));
                 ui.separator();
-                if show_library && self.library_tab {
-                    self.library_panel(ui);
-                } else {
-                    self.playlist_panel(ui);
-                }
+                self.playlist_panel(ui);
             });
     }
 
@@ -265,6 +269,7 @@ impl Operator {
                 }
             });
         if let Some(index) = chosen {
+            self.library_open = false;
             self.select(index, 0);
         }
         match duplicate {
@@ -287,33 +292,39 @@ impl Operator {
         }
     }
 
-    fn library_panel(&mut self, ui: &mut Ui) {
-        ui.add(
-            TextEdit::singleline(&mut self.library_search)
-                .hint_text("Search library")
-                .desired_width(f32::INFINITY),
-        );
-        ComboBox::from_id_salt("library-filter")
-            .selected_text(self.library_filter.label())
-            .width(ui.available_width())
-            .show_ui(ui, |ui| {
-                for filter in LibraryFilter::ALL {
-                    ui.selectable_value(&mut self.library_filter, filter, filter.label());
-                }
-            });
+    pub(super) fn library_workspace(&mut self, ui: &mut Ui) {
+        ui.heading("Library");
         let ready = self.presentation.is_some();
-        ui.add_enabled_ui(ready, |ui| match self.library_filter {
-            LibraryFilter::Songs => self.add_song_button(ui, true),
-            LibraryFilter::Scripture => self.add_scripture_button(ui, true),
-            LibraryFilter::Media => {
-                if ui.button("Add Media").clicked() {
-                    self.add_media();
-                }
+        ui.horizontal_wrapped(|ui| {
+            let search = ui.add(
+                TextEdit::singleline(&mut self.library_search)
+                    .hint_text("Search library")
+                    .desired_width(ui.available_width().min(288.0)),
+            );
+            if std::mem::take(&mut self.library_focus) {
+                search.request_focus();
             }
-            LibraryFilter::Slides | LibraryFilter::All => self.add_content_menu(ui),
+            ComboBox::from_id_salt("library-filter")
+                .selected_text(self.library_filter.label())
+                .width(116.0)
+                .show_ui(ui, |ui| {
+                    for filter in LibraryFilter::ALL {
+                        ui.selectable_value(&mut self.library_filter, filter, filter.label());
+                    }
+                });
+            ui.add_enabled_ui(ready, |ui| match self.library_filter {
+                LibraryFilter::Songs => self.add_song_button(ui, true),
+                LibraryFilter::Scripture => self.add_scripture_button(ui, true),
+                LibraryFilter::Media => {
+                    if ui.button("Add Media").clicked() {
+                        self.add_media();
+                    }
+                }
+                LibraryFilter::All | LibraryFilter::Slides => self.add_content_menu(ui),
+            });
         });
         if !ready {
-            secondary(ui, "Open a playlist to insert library items.");
+            secondary(ui, "Open a playlist to add library items.");
         }
         ui.separator();
         let query = self.library_search.trim().to_lowercase();
@@ -322,45 +333,59 @@ impl Operator {
             .id_salt("library-results")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let mut matched = 0;
-                for item in &self.library {
-                    if !self.library_filter.matches(item)
-                        || !item.title.to_lowercase().contains(&query)
-                    {
-                        continue;
-                    }
-                    matched += 1;
+                let mut matched = false;
+                for item in self.library.iter().filter(|item| {
+                    self.library_filter.matches(item) && item.title.to_lowercase().contains(&query)
+                }) {
+                    matched = true;
                     ui.horizontal(|ui| {
-                        let response = ui.add_enabled(ready, Button::new("Add"));
-                        if response
-                            .on_hover_text(format!("Add {} to playlist", item.title))
-                            .clicked()
-                        {
-                            insert = Some(item.clone());
-                        }
-                        ui.vertical(|ui| {
-                            ui.add(Label::new(&item.title).truncate())
-                                .on_hover_text(&item.title);
-                            ui.label(RichText::new(item_kind(item)).small().color(MUTED));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(ready, Button::new("Add to playlist"))
+                                .on_hover_text(format!("Add {} to playlist", item.title))
+                                .clicked()
+                            {
+                                insert = Some(item.clone());
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                glyph(ui, item_icon(item), 20.0, ACCENT);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&item.title).font(theme::medium(13.0)),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(format!(
+                                    "{} · {}",
+                                    item.title,
+                                    item_kind(item)
+                                ));
+                            });
                         });
                     });
                     ui.separator();
                 }
-                if matched == 0 {
-                    secondary(ui, "No matching items");
+                if !matched {
+                    secondary(
+                        ui,
+                        if self.library.is_empty() {
+                            "Your library is empty."
+                        } else {
+                            "No matching items."
+                        },
+                    );
                 }
             });
         if let Some(item) = insert {
             self.add_item(item);
-            self.library_tab = false;
         }
     }
 
     fn add_song_button(&mut self, ui: &mut Ui, enabled: bool) {
-        if icon_button(ui, Icon::Add, "Song", false, enabled)
-            .on_hover_text("Add a song")
-            .clicked()
-        {
+        let add = icon_button(ui, Icon::Add, "Song", false, enabled).on_hover_text("Add a song");
+        #[cfg(test)]
+        super::desktop_tests::record_target(&add, "add-song");
+        if add.clicked() {
             self.dialog = Some(Dialog::Song(SongEditor::default()));
         }
     }

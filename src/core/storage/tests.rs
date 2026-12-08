@@ -1,6 +1,9 @@
 use super::*;
-use crate::core::model::{ContentType, LibraryItemId, TemplateId};
-use crate::core::{Content, Item, Layout};
+use crate::core::model::{
+    Bounds, ContentType, Element, ElementContent, ElementId, Layer, LibraryContent, LibraryItemId,
+    Shape, TemplateId,
+};
+use crate::core::{Content, ImageFit, Item, Layout, SlideBackground};
 
 struct TestDirectory(PathBuf);
 
@@ -43,14 +46,81 @@ fn numbers_saved_unnamed_song_slides_without_changing_sections() {
 
     assert_eq!(song.cues, playlist.items[0].cues);
     assert_eq!(song.original.as_deref(), Some(lyrics));
-    assert_eq!(song.slide_label(0), "Slide 1");
-    assert_eq!(song.slide_label(1), "Slide 2");
+    assert_eq!(song.slide_label(0), "1");
+    assert_eq!(song.slide_label(1), "2");
     assert_eq!(song.slide_label(2), "Chorus");
 
     let mut session = crate::core::Session::default();
     session.select(&reopened, 0, 0);
     session.publish();
-    assert_eq!(session.live_neighbor(1).unwrap().slide_label, "Slide 2");
+    assert_eq!(session.live_neighbor(1).unwrap().slide_label, "2");
+}
+
+#[test]
+fn reopens_authored_full_frame_backgrounds_for_the_operator_preview() {
+    let directory = TestDirectory::new();
+    let store = directory.store();
+    let mut playlist = Presentation::new("Sunday");
+    playlist.items.push(song());
+    store.save(&mut playlist).unwrap();
+    let background = PathBuf::from("background.png");
+    store
+        .write(|state| {
+            let LibraryContent::Song { slides, .. } = &mut state.content.items[0].content else {
+                panic!("Expected a song");
+            };
+            let slide = &mut slides[0];
+            let bounds = Bounds {
+                x: 0.0,
+                y: 0.0,
+                width: slide.canvas.width as f32,
+                height: slide.canvas.height as f32,
+            };
+            slide.elements.extend([
+                Element {
+                    id: ElementId::new("background-color"),
+                    layer: Layer::Background,
+                    bounds,
+                    opacity: 0.5,
+                    content: ElementContent::Shape {
+                        shape: Shape::Rectangle,
+                        fill: [24, 42, 67, 255],
+                    },
+                },
+                Element {
+                    id: ElementId::new("background-image"),
+                    layer: Layer::Background,
+                    bounds,
+                    opacity: 1.0,
+                    content: ElementContent::Image {
+                        path: background.clone(),
+                        fit: ImageFit::Cover,
+                    },
+                },
+            ]);
+            Ok(())
+        })
+        .unwrap();
+
+    let mut reopened = store.open(&playlist.id).unwrap();
+    assert_eq!(
+        reopened.items[0].cues[0].backgrounds,
+        [
+            SlideBackground::Color([24, 42, 67, 128]),
+            SlideBackground::Image {
+                path: background,
+                fit: ImageFit::Cover,
+                opacity: 255
+            },
+        ]
+    );
+    assert!(reopened.items[0].cues[1].backgrounds.is_empty());
+    reopened.items[0].replace_song(song());
+    store.save(&mut reopened).unwrap();
+    assert_eq!(
+        store.open(&playlist.id).unwrap().items[0].cues,
+        reopened.items[0].cues
+    );
 }
 
 #[test]

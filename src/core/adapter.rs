@@ -4,7 +4,7 @@ use std::io;
 use super::model::{self, *};
 use super::seeds::{DESIGN_CANVAS, configured_room, seed_styles, seed_templates};
 use super::storage::invalid_data;
-use super::{Content, Cue, Item, Layout, Presentation, Room, unique_id};
+use super::{Content, Cue, Item, Layout, Presentation, Room, SlideBackground, unique_id};
 
 pub(super) fn empty_state() -> State {
     State {
@@ -319,6 +319,36 @@ fn operator_cue(slide: &Slide) -> Cue {
         id: slide.id.clone(),
         label: slide.label.clone(),
         content: operator_content(&slide.intent),
+        canvas: slide.canvas,
+        backgrounds: slide
+            .elements
+            .iter()
+            .filter(|element| {
+                let bounds = element.bounds;
+                element.layer == Layer::Background
+                    && element.opacity > 0.0
+                    && bounds.x <= 0.0
+                    && bounds.y <= 0.0
+                    && bounds.x + bounds.width >= slide.canvas.width as f32
+                    && bounds.y + bounds.height >= slide.canvas.height as f32
+            })
+            .filter_map(|element| match &element.content {
+                ElementContent::Shape {
+                    shape: Shape::Rectangle,
+                    fill,
+                } => {
+                    let mut color = *fill;
+                    color[3] = (f32::from(color[3]) * element.opacity).round() as u8;
+                    Some(SlideBackground::Color(color))
+                }
+                ElementContent::Image { path, fit } => Some(SlideBackground::Image {
+                    path: path.clone(),
+                    fit: *fit,
+                    opacity: (element.opacity * 255.0).round() as u8,
+                }),
+                _ => None,
+            })
+            .collect(),
     }
 }
 

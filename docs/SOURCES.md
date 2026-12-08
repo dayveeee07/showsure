@@ -14,3 +14,7 @@ The executable embeds the publisher's public-domain World English Bible Protesta
 | Phosphor Regular icon TTF | [@phosphor-icons/web 2.1.2](https://github.com/phosphor-icons/web/tree/v2.1.2), from src/regular | MIT. Keep the copyright and permission notice with redistributed copies. [Bundled notice](../assets/ui/Phosphor-MIT.txt) |
 
 The font files and their notices are embedded in the executable. The notices are available under **Setup → Third-party notices**. The two legacy output renderers retain their existing use of system typography.
+
+## Online hymn search
+
+On opening **Add Song → Search songs → Online hymns**, ShowSure retrieves the Open Hymnal Project lyrics-only export over HTTPS. Search text is matched locally. The app imports only entries marked public domain for the whole edition by the publisher and stores their lyrics, credits and source attribution when the operator adds an entry. The catalog is fetched at runtime and no hymnal files are bundled. The integration was checked against the November 2026 edition. The publisher describes US public-domain status and asks users in other countries to check local rights. [Catalog](https://openhymnal.org/alllyrics.html) · [Copying terms](https://openhymnal.org/copying.html)

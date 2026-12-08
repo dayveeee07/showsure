@@ -135,6 +135,9 @@ pub(super) enum Icon {
     Preview = 0xe220,
     Drawer = 0xe4aa,
     Inspector = 0xe434,
+    Library = 0xe758,
+    Grid = 0xe464,
+    List = 0xe2f2,
 }
 
 impl Icon {

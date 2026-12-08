@@ -4,20 +4,23 @@ mod setup;
 mod theme;
 mod workspace;
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, FontId, Key, Pos2, Rect, Sense, Stroke, TextStyle, Ui,
-    Vec2,
+    self, Align, Align2, Color32, Context, FontId, Key, Pos2, Rect, Sense, Ui, Vec2,
 };
 
-use crate::core::{Content, Cue, Item, Presentation, Room, Session, Store};
+use crate::core::{
+    Content, Cue, ImageFit, Item, Presentation, Room, Session, SlideBackground, Store,
+};
+use crate::hymnal::Catalog;
 use crate::outputs::{self, Monitor, Outputs};
 
 use self::dialogs::{Dialog, ScriptureEditor};
 use self::navigation::{LibraryFilter, Workspace};
-use self::theme::{ACCENT, INSET, MUTED, PANEL, TEXT};
+use self::theme::{INSET, MUTED, TEXT};
 
 pub struct Operator {
     store: Option<Store>,
@@ -25,7 +28,9 @@ pub struct Operator {
     recent: Vec<Presentation>,
     library: Vec<Item>,
     workspace: Workspace,
-    library_tab: bool,
+    library_open: bool,
+    library_focus: bool,
+    hymn_catalog: Catalog,
     library_filter: LibraryFilter,
     library_search: String,
     drawer: Option<ScriptureEditor>,
@@ -45,7 +50,8 @@ pub struct Operator {
     live_image: CueImage,
     live_since: Instant,
     live_revision: u64,
-    cue_density: workspace::CueDensity,
+    slide_layout: workspace::SlideLayout,
+    slide_size: f32,
 }
 
 impl Operator {
@@ -57,7 +63,9 @@ impl Operator {
             recent: Vec::new(),
             library: Vec::new(),
             workspace: Workspace::Show,
-            library_tab: false,
+            library_open: false,
+            library_focus: false,
+            hymn_catalog: Catalog::default(),
             library_filter: LibraryFilter::All,
             library_search: String::new(),
             drawer: None,
@@ -77,7 +85,8 @@ impl Operator {
             live_image: CueImage::default(),
             live_since: Instant::now(),
             live_revision: 0,
-            cue_density: workspace::CueDensity::default(),
+            slide_layout: workspace::SlideLayout::default(),
+            slide_size: 180.0,
         };
         match data_root.map_or_else(Store::local, |path| Ok(Store::new(path))) {
             Ok(store) => {
@@ -207,6 +216,7 @@ impl Operator {
         if let Some(presentation) = &mut self.presentation {
             let index = presentation.items.len();
             presentation.items.push(item.new_occurrence());
+            self.library_open = false;
             self.select(index, 0);
             self.dirty_presentation = true;
             self.save_presentation();
@@ -430,34 +440,87 @@ impl eframe::App for Operator {
 
 #[derive(Default)]
 struct CueImage {
-    path: Option<PathBuf>,
-    texture: Option<egui::TextureHandle>,
+    textures: VecDeque<(PathBuf, Option<egui::TextureHandle>)>,
 }
 
 impl CueImage {
     fn for_cue(&mut self, ctx: &Context, cue: Option<&Cue>) -> Option<&egui::TextureHandle> {
-        let path = cue.and_then(|cue| match &cue.content {
-            Content::Image { path } => Some(path),
+        match &cue?.content {
+            Content::Image { path } => self.for_path(ctx, path),
             _ => None,
-        });
-        if let Some(path) = path
-            && self.path.as_ref() != Some(path)
-        {
-            self.path = Some(path.clone());
-            self.texture = image::ImageReader::open(path)
+        }
+    }
+
+    fn for_path(&mut self, ctx: &Context, path: &Path) -> Option<&egui::TextureHandle> {
+        const MAX_TEXTURES: usize = 12;
+        if let Some(index) = self.textures.iter().position(|(cached, _)| cached == path) {
+            if index > 0
+                && let Some(entry) = self.textures.remove(index)
+            {
+                self.textures.push_front(entry);
+            }
+        } else {
+            if self.textures.len() == MAX_TEXTURES {
+                self.textures.pop_back();
+            }
+            let texture = image::ImageReader::open(path)
+                .and_then(image::ImageReader::with_guessed_format)
                 .ok()
-                .and_then(|reader| reader.decode().ok())
+                .and_then(|mut reader| {
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(8192);
+                    limits.max_image_height = Some(8192);
+                    reader.limits(limits);
+                    reader.decode().ok()
+                })
                 .map(|decoded| {
                     let thumb = decoded.thumbnail(1152, 648).into_rgba8();
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                    let pixels = egui::ColorImage::from_rgba_unmultiplied(
                         [thumb.width() as usize, thumb.height() as usize],
                         &thumb,
                     );
-                    ctx.load_texture("cue-image", image, egui::TextureOptions::LINEAR)
+                    ctx.load_texture("slide-image", pixels, egui::TextureOptions::LINEAR)
                 });
+            self.textures.push_front((path.to_path_buf(), texture));
         }
-        path.and(self.texture.as_ref())
+        self.textures.front()?.1.as_ref()
     }
+}
+
+fn paint_checkerboard(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, 0.0, Color32::from_gray(22));
+    let cell = (rect.width() / 32.0).clamp(7.0, 20.0);
+    for row in 0..(rect.height() / cell).ceil() as usize {
+        for col in (row % 2..(rect.width() / cell).ceil() as usize).step_by(2) {
+            let min = rect.min + Vec2::new(col as f32, row as f32) * cell;
+            painter.rect_filled(
+                Rect::from_min_size(min, Vec2::splat(cell)).intersect(rect),
+                0.0,
+                Color32::from_gray(31),
+            );
+        }
+    }
+}
+
+fn paint_preview_image(
+    painter: &egui::Painter,
+    rect: Rect,
+    image: &egui::TextureHandle,
+    fit: ImageFit,
+    opacity: u8,
+) {
+    let image_size = image.size_vec2();
+    let scale = rect.size() / image_size;
+    let scale = match fit {
+        ImageFit::Contain => scale.x.min(scale.y),
+        ImageFit::Cover => scale.x.max(scale.y),
+    };
+    painter.image(
+        image.id(),
+        Rect::from_center_size(rect.center(), image_size * scale),
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::from_white_alpha(opacity),
+    );
 }
 
 fn cue_excerpt(cue: &Cue) -> &str {
@@ -472,145 +535,136 @@ fn cue_excerpt(cue: &Cue) -> &str {
     }
 }
 
-fn cue_surface(
-    ui: &mut Ui,
-    cue: Option<&Cue>,
-    overlay: Option<&Cue>,
-    image: &mut CueImage,
-    size: CueSurfaceSize,
-    empty: &str,
-) {
+fn cue_surface(ui: &mut Ui, cue: Option<&Cue>, images: &mut CueImage, height: f32) {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), size.height), Sense::hover());
-    if let Some(Cue {
-        content: Content::Text { text, .. },
-        ..
-    }) = cue
-    {
-        response.on_hover_text(text);
-    }
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 10, INSET);
-    if let Some(texture) = image.for_cue(ui.ctx(), cue) {
-        let size = texture.size_vec2();
-        let scale = (rect.width() / size.x).min(rect.height() / size.y);
-        painter.image(
-            texture.id(),
-            Rect::from_center_size(rect.center(), size * (scale * 0.97)),
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    } else if let Some(Content::Countdown { seconds }) = cue.map(|value| &value.content) {
-        let remaining = size.countdown.unwrap_or(*seconds);
-        let timer = if remaining >= 3600 {
-            format!(
-                "{:02}:{:02}:{:02}",
-                remaining / 3600,
-                remaining / 60 % 60,
-                remaining % 60
-            )
-        } else {
-            format!("{:02}:{:02}", remaining / 60, remaining % 60)
-        };
-        let font = (rect.height() * 0.34)
-            .min(rect.width() / (timer.len() as f32 * 0.71))
-            .clamp(19.0, 132.0);
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            timer,
-            FontId::monospace(font),
-            TEXT,
-        );
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    if let Some(cue) = cue {
+        if let Content::Text { text, .. } = &cue.content {
+            response.on_hover_text(text);
+        }
+        let ratio = cue.canvas.width as f32 / cue.canvas.height as f32;
+        let width = rect.width().min(rect.height() * ratio);
+        let area = Rect::from_center_size(rect.center(), Vec2::new(width, width / ratio));
+        paint_slide_preview(ui, area, cue, images);
     } else {
-        let (body, reference) = match cue.map(|item| &item.content) {
-            Some(Content::Text { text, reference }) => (text.clone(), reference.clone()),
-            Some(Content::Overlay { text, subtitle }) => (text.clone(), Some(subtitle.clone())),
-            Some(Content::Video { path }) => (
-                path.file_name()
-                    .map_or_else(|| "MP4 video".into(), |name| name.to_string_lossy().into()),
-                Some("MP4 video".to_owned()),
-            ),
-            Some(Content::Image { .. }) => ("Image unavailable".to_owned(), None),
-            Some(Content::Blank | Content::Countdown { .. }) => (String::new(), None),
-            None if overlay.is_some() => (String::new(), None),
-            None => (empty.into(), None),
-        };
-        paint_cue_text(ui, rect, body, reference, cue.is_some());
-    }
-    if let Some(Cue {
-        content: Content::Overlay { text, subtitle },
-        ..
-    }) = overlay
-    {
-        let overlay_rect = Rect::from_min_max(
-            Pos2::new(rect.left() + 9.0, rect.bottom() - 48.0),
-            Pos2::new(rect.right() - 9.0, rect.bottom() - 9.0),
-        );
-        painter.rect_filled(overlay_rect, 4.0, PANEL);
-        painter.line_segment(
-            [overlay_rect.left_top(), overlay_rect.left_bottom()],
-            Stroke::new(3.0_f32, ACCENT),
-        );
-        let font = TextStyle::Button.resolve(ui.style());
-        painter.text(
-            overlay_rect.left_top() + Vec2::new(10.0, 5.0),
-            Align2::LEFT_TOP,
-            text,
-            font.clone(),
-            TEXT,
-        );
-        painter.text(
-            overlay_rect.left_bottom() + Vec2::new(10.0, -4.0),
-            Align2::LEFT_BOTTOM,
-            subtitle,
-            font,
-            MUTED,
-        );
+        ui.painter().rect_filled(rect, 8, INSET);
+        paint_cue_text(ui, rect, "Select a slide".to_owned(), None, false);
     }
 }
 
-struct CueSurfaceSize {
-    height: f32,
-    countdown: Option<u32>,
+fn paint_slide_preview(ui: &Ui, rect: Rect, cue: &Cue, images: &mut CueImage) {
+    if !rect.is_positive() || !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    paint_slide_backdrop(ui, rect, cue, images);
+    let (body, reference) = match &cue.content {
+        Content::Image { path } => {
+            if let Some(texture) = images.for_path(ui.ctx(), path) {
+                paint_preview_image(&painter, rect, texture, ImageFit::Contain, 255);
+                return;
+            }
+            ("Image unavailable".into(), None)
+        }
+        Content::Text { text, reference } => (text.clone(), reference.clone()),
+        Content::Overlay { text, subtitle } => (text.clone(), Some(subtitle.clone())),
+        Content::Video { path } => (
+            path.file_name()
+                .map_or_else(|| "MP4 video".into(), |name| name.to_string_lossy().into()),
+            Some("MP4 video".to_owned()),
+        ),
+        Content::Countdown { seconds } => {
+            let timer = if *seconds >= 3600 {
+                format!(
+                    "{:02}:{:02}:{:02}",
+                    seconds / 3600,
+                    seconds / 60 % 60,
+                    seconds % 60
+                )
+            } else {
+                format!("{:02}:{:02}", seconds / 60, seconds % 60)
+            };
+            let font = (rect.height() * 0.34)
+                .min(rect.width() / (timer.len() as f32 * 0.71))
+                .max(12.0);
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                timer,
+                FontId::monospace(font),
+                TEXT,
+            );
+            return;
+        }
+        Content::Blank => return,
+    };
+    paint_cue_text(ui, rect, body, reference, true);
+}
+
+fn paint_slide_backdrop(ui: &Ui, rect: Rect, cue: &Cue, images: &mut CueImage) {
+    let painter = ui.painter_at(rect);
+    if matches!(cue.content, Content::Video { .. }) {
+        painter.rect_filled(rect, 0.0, INSET);
+    } else {
+        paint_checkerboard(&painter, rect);
+    }
+    for background in &cue.backgrounds {
+        match background {
+            SlideBackground::Color([r, g, b, a]) => {
+                painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(*r, *g, *b, *a));
+            }
+            SlideBackground::Image { path, fit, opacity } => {
+                if let Some(texture) = images.for_path(ui.ctx(), path) {
+                    paint_preview_image(&painter, rect, texture, *fit, *opacity);
+                }
+            }
+        }
+    }
 }
 
 fn paint_cue_text(ui: &Ui, rect: Rect, body: String, reference: Option<String>, has_cue: bool) {
     let painter = ui.painter_at(rect);
     let color = if has_cue { TEXT } else { MUTED };
-    let max_width = (rect.width() - 28.0).max(40.0);
+    let padding = (rect.height() * 0.07).clamp(4.0, 14.0);
+    let max_width = (rect.width() - padding * 2.0).max(1.0);
     let reference = reference.filter(|reference| !reference.is_empty());
-    let text_height = rect.height() - if reference.is_some() { 44.0 } else { 24.0 };
-    let base = (rect.width() * 0.074).clamp(16.0, 44.0);
+    let reference_size = (rect.height() * 0.1).clamp(8.0, 13.0);
+    let footer_height = if reference.is_some() {
+        reference_size + padding
+    } else {
+        0.0
+    };
+    let text_height = (rect.height() - padding * 2.0 - footer_height).max(1.0);
+    let base = (rect.width() * 0.075).clamp(11.0, 52.0);
     let layout = |font, max_rows| {
         let mut job = egui::text::LayoutJob::simple(body.clone(), font, color, max_width);
         job.halign = Align::Center;
         job.wrap.max_rows = max_rows;
         painter.layout_job(job)
     };
-    let galley = [base, base * 0.86, base * 0.72, (base * 0.58).max(12.0)]
+    let galley = [base, base * 0.86, base * 0.72, (base * 0.58).max(10.0)]
         .into_iter()
         .map(|size| layout(FontId::proportional(size), usize::MAX))
         .find(|galley| galley.size().y <= text_height)
         .unwrap_or_else(|| {
-            let font = FontId::proportional(12.0);
+            let font = FontId::proportional(10.0);
             let line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
             let max_rows = (text_height / line_height).floor().max(1.0) as usize;
             layout(font, max_rows)
         });
-    let center = rect.center() - Vec2::new(0.0, if reference.is_some() { 9.0 } else { 0.0 });
+    let center = rect.center() - Vec2::new(0.0, footer_height * 0.5);
     let origin = center - galley.rect.center().to_vec2();
     painter.galley(
-        Pos2::new(origin.x, origin.y.max(rect.top() + 8.0)),
+        Pos2::new(origin.x, origin.y.max(rect.top() + padding)),
         galley,
         color,
     );
     if let Some(reference) = reference {
         painter.text(
-            Pos2::new(rect.center().x, rect.bottom() - 9.0),
+            Pos2::new(rect.center().x, rect.bottom() - padding),
             Align2::CENTER_BOTTOM,
             reference,
-            FontId::proportional(13.0),
+            FontId::proportional(reference_size),
             MUTED,
         );
     }

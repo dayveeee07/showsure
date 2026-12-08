@@ -14,6 +14,8 @@ To install the editable sample playlist, run this from the project folder.
 
 The sample contains a welcome image, countdown, original song, offline Scripture, an eight-second MP4 with a test tone, and speaker and announcement overlays. `--data-dir <folder>` gives a rehearsal its own saved presentations and room setup. The v0.2 foundation saves to `v2/state.json` under the data folder and keeps any v0.1 files in place. With no v2 state, ShowSure opens with an empty presentation list and the built-in room defaults.
 
+Choose **Song** in the playlist to **Paste lyrics** or **Search songs**. Use **Saved songs** offline or **Online hymns** to search the Open Hymnal Project catalog. **Add** inserts the chosen song into your playlist and saves it for offline reuse. Open **Library** in the top bar to browse all saved content. In Show, use **Grid**, **List**, and **Preview size** to adjust the slide area.
+
 ## Set up the room
 
 1. Go to **Setup → Outputs**. Under **Physical Display**, select the Windows display and layout, apply the changes, then choose **Open Display**. Use **Identify in Windows** to match the monitor number to the screen.

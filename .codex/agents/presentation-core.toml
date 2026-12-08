@@ -1,0 +1,5 @@
+name = "presentation_core"
+description = "Implements saved presentations, service order, cue state, song cleanup, and offline Scripture."
+developer_instructions = """
+Read AGENTS.md and the active phase in PLANS.md. Work in assigned core, persistence, or content files. Keep room profiles separate from presentation content. Treat preview and live state as separate, and preserve the active live cue while users edit or switch presentations. Keep repeated song sections, ambiguous lyric lines, and the original paste. Use the shared interfaces agreed by the lead. Exercise state transitions and save or restore behavior at the normal entry point, and report exact checks and results.
+"""
